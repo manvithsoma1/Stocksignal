@@ -181,13 +181,42 @@ def get_store_overview(
     # 3. Generate and persist recommendations in batch
     recs = _build_store_recommendations(db, organization_id, store_id, sp_count)
 
-    # 4. Distinguish Demo Data vs. Real Uploaded Data
-    real_upload_count = db.execute(
-        select(DataUploadBatch).where(
-            DataUploadBatch.organization_id == organization_id,
-            DataUploadBatch.status == UploadStatus.COMPLETED,
-        )
+    # 4. Live Ledger Stock Truth Aggregation
+    balances_map = ledger.get_store_stock_balances(db, organization_id, store_id)
+    total_sellable_units = sum(b.sellable for b in balances_map.values())
+    total_quarantined_units = sum(b.quarantined for b in balances_map.values())
+    total_physical_units = total_sellable_units + total_quarantined_units
+
+    products = db.execute(
+        select(Product).where(Product.organization_id == organization_id)
     ).scalars().all()
+    prod_map = {p.id: p for p in products}
+
+    total_inventory_valuation = sum(
+        (b.sellable * prod_map[pid].base_purchase_price)
+        for pid, b in balances_map.items()
+        if pid in prod_map and b.sellable > Decimal("0.000")
+    )
+    out_of_stock_count = sum(1 for sp in sp_count if balances_map.get(sp.product_id) is None or balances_map[sp.product_id].sellable <= Decimal("0.000"))
+    low_stock_count = sum(
+        1 for sp in sp_count
+        if balances_map.get(sp.product_id)
+        and balances_map[sp.product_id].sellable > Decimal("0.000")
+        and sp.reorder_level is not None
+        and balances_map[sp.product_id].sellable <= sp.reorder_level
+    )
+
+    # 5. Distinguish Demo Data vs. Real Uploaded Data
+    real_upload_count = []
+    try:
+        real_upload_count = db.execute(
+            select(DataUploadBatch).where(
+                DataUploadBatch.organization_id == organization_id,
+                DataUploadBatch.status == UploadStatus.COMPLETED,
+            )
+        ).scalars().all()
+    except Exception:
+        real_upload_count = []
 
     data_mode = "REAL_DATA_MODE" if len(real_upload_count) > 0 else "DEMO_SEED_MODE"
 
@@ -231,6 +260,12 @@ def get_store_overview(
         "active_skus": active_skus,
         "urgent_perishable_count": len(urgent_batches),
         "total_value_at_risk": float(total_val_at_risk),
+        "total_sellable_units": float(total_sellable_units),
+        "total_quarantined_units": float(total_quarantined_units),
+        "total_physical_units": float(total_physical_units),
+        "total_inventory_valuation": float(total_inventory_valuation),
+        "out_of_stock_count": out_of_stock_count,
+        "low_stock_count": low_stock_count,
         "pending_recommendations_count": len(recs),
         "urgent_batches": [_serialize_batch(b) for b in urgent_batches[:5]],
         "top_recommendations": [_serialize_rec(r) for r in recs[:5]],

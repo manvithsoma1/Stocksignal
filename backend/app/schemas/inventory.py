@@ -212,3 +212,54 @@ class BatchBalancesResponse(BaseModel):
     store_id: uuid.UUID
     product_id: uuid.UUID
     batches: list[BatchBalanceItem] = []
+
+
+class StoreProductStockItem(BaseModel):
+    product_id: uuid.UUID
+    sku: str
+    name: str
+    category: str | None = None
+    unit_of_measure: str = "unit"
+    barcode: str | None = None
+    base_purchase_price: Decimal = Decimal("0.000")
+    base_selling_price: Decimal = Decimal("0.000")
+    store_selling_price: Decimal | None = None
+    tax_rate_pct: Decimal = Decimal("0.00")
+    sellable: Decimal = Decimal("0.000")
+    quarantined: Decimal = Decimal("0.000")
+    physical: Decimal = Decimal("0.000")
+    inventory_valuation: Decimal = Decimal("0.000")
+    reorder_level: Decimal | None = None
+    target_stock_level: Decimal | None = None
+    stock_status: str = "IN_STOCK"  # IN_STOCK, LOW_STOCK, OUT_OF_STOCK
+    batch_count: int = 0
+
+
+class StoreStockSummaryResponse(BaseModel):
+    organization_id: uuid.UUID
+    store_id: uuid.UUID
+    store_name: str | None = None
+    total_skus: int
+    in_stock_skus: int
+    low_stock_skus: int
+    out_of_stock_skus: int
+    total_sellable_units: Decimal
+    total_quarantined_units: Decimal
+    total_physical_units: Decimal
+    total_inventory_valuation: Decimal
+    items: list[StoreProductStockItem]
+    total_items_count: int
+    limit: int
+    offset: int
+
+
+class LedgerIntegrityCheckResponse(BaseModel):
+    organization_id: uuid.UUID
+    store_id: uuid.UUID
+    status: str  # HEALTHY, DISCREPANCY
+    total_movements: int
+    total_postings: int
+    balanced_movements: int
+    imbalanced_movements: int
+    imbalance_details: list[dict] = []
+    checked_at: datetime

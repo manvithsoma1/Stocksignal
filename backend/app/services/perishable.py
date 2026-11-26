@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import Optional, Sequence
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.models.core import (
@@ -198,27 +198,18 @@ def _get_avg_daily_demand(
 
     Returns Decimal("0.000") if no sales history exists.
     """
-    # Sum of SALE postings (negatives, so we take abs) for SELLABLE bucket
+    cutoff = datetime.now(timezone.utc) - timedelta(days=lookback_days)
     result = db.execute(
-        text(
-            """
-            SELECT COALESCE(SUM(ABS(p.quantity_delta)), 0)
-            FROM inventory_movement_postings p
-            JOIN inventory_movements m ON m.id = p.movement_id
-            WHERE m.organization_id = :org_id
-              AND m.store_id = :store_id
-              AND m.product_id = :product_id
-              AND m.movement_type = 'SALE'
-              AND p.bucket_type = 'SELLABLE'
-              AND m.occurred_at >= NOW() - INTERVAL '1 day' * :lookback
-            """
-        ),
-        {
-            "org_id": org_id,
-            "store_id": store_id,
-            "product_id": product_id,
-            "lookback": lookback_days,
-        },
+        select(func.coalesce(func.sum(func.abs(InventoryMovementPosting.quantity_delta)), 0))
+        .join(InventoryMovement, InventoryMovement.id == InventoryMovementPosting.movement_id)
+        .where(
+            InventoryMovement.organization_id == org_id,
+            InventoryMovement.store_id == store_id,
+            InventoryMovement.product_id == product_id,
+            InventoryMovement.movement_type == MovementType.SALE,
+            InventoryMovementPosting.bucket_type == BucketType.SELLABLE,
+            InventoryMovement.occurred_at >= cutoff,
+        )
     ).scalar()
 
     total_sold = Decimal(str(result or 0))
@@ -235,17 +226,13 @@ def _get_batch_sellable_qty(
     by summing all SELLABLE postings for movements that reference this batch.
     """
     result = db.execute(
-        text(
-            """
-            SELECT COALESCE(SUM(p.quantity_delta), 0)
-            FROM inventory_movement_postings p
-            JOIN inventory_movements m ON m.id = p.movement_id
-            WHERE m.organization_id = :org_id
-              AND m.batch_id = :batch_id
-              AND p.bucket_type = 'SELLABLE'
-            """
-        ),
-        {"org_id": org_id, "batch_id": batch_id},
+        select(func.coalesce(func.sum(InventoryMovementPosting.quantity_delta), 0))
+        .join(InventoryMovement, InventoryMovement.id == InventoryMovementPosting.movement_id)
+        .where(
+            InventoryMovement.organization_id == org_id,
+            InventoryMovement.batch_id == batch_id,
+            InventoryMovementPosting.bucket_type == BucketType.SELLABLE,
+        )
     ).scalar()
 
     qty = Decimal(str(result or 0)).quantize(Decimal("0.001"))
@@ -289,12 +276,31 @@ def assess_batch(
     unsold = max(current_qty - expected_demand, Decimal("0.000")).quantize(Decimal("0.001"))
     value_at_risk = (unsold * unit_cost).quantize(Decimal("0.001"))
 
-    # Explicit transparency on confidence & assumptions (preventing unsupported batch depletion claims)
-    confidence = "HIGH_CONFIDENCE" if avg_daily_demand > 0 and days is not None else "LOW_DATA_CONFIDENCE"
-    assumptions_text = (
-        f"Assumes linear FEFO shelf depletion based on 30-day SKU daily velocity ({avg_daily_demand} units/day). "
-        "Sales attribution is estimated at SKU level; exact batch depletion requires barcode batch scanning at POS."
-    )
+    # Calculate confidence based on actual input completeness and operational assumptions
+    if days is None:
+        confidence = "UNVERIFIED_EXPIRY"
+        assumptions_text = "Batch has no recorded expiry date; risk tier assigned by fallback."
+    elif days < 0:
+        confidence = "VERIFIED_EXPIRED"
+        assumptions_text = "Batch expiry date is in the past. Stock is physically expired."
+    elif avg_daily_demand <= Decimal("0.000"):
+        confidence = "LOW_DATA_CONFIDENCE"
+        assumptions_text = (
+            "Zero recorded sales velocity for this SKU. Value at risk assumes 100% unsold quantity "
+            "due to lack of depletion signals."
+        )
+    elif avg_daily_demand < Decimal("1.000"):
+        confidence = "LOW_VELOCITY_ESTIMATE"
+        assumptions_text = (
+            f"Low sales velocity ({avg_daily_demand} units/day). Depletion projection has high variance. "
+            "Sales attribution is modeled under FEFO assumption without POS barcode batch scanning."
+        )
+    else:
+        confidence = "ESTIMATED_FEFO_ROTATION"
+        assumptions_text = (
+            f"Modeled under linear FEFO shelf rotation using 30-day average SKU velocity ({avg_daily_demand} units/day). "
+            "Monetary value is estimated potential exposure before expiry, not audited realized loss."
+        )
 
     return BatchRiskAssessment(
         batch_id=batch.id,
@@ -319,17 +325,24 @@ def assess_batch(
 
 def rank_batches(assessments: list[BatchRiskAssessment]) -> list[BatchRiskAssessment]:
     """
-    Assign FEFO rank (1 = expires soonest) to a list of BatchRiskAssessment objects.
-    Batches without expiry dates are ranked last.
+    Assign sequential FEFO rank (1 = expires soonest) to a list of BatchRiskAssessment objects.
+    
+    Sorting criteria:
+      1. Has expiry date: Batches with expiry dates ranked before batches without.
+      2. Days remaining: Earliest expiry first (expired < 0 at top, then smallest positive days).
+      3. Value at risk: Higher monetary exposure ranked first when expiry is equal.
+      4. Current sellable quantity: Higher quantity ranked first.
+      5. Stable identifier tie-breaker (batch_code or batch_id).
 
     Returns the list sorted by rank (in-place modification + return).
     """
     def sort_key(a: BatchRiskAssessment):
-        # EXPIRED and CRITICAL first, then ascending days_remaining, None last
         if a.expiry_date is None:
-            return (1, 9999999)
+            return (1, 9999999, Decimal("0.000"), Decimal("0.000"), str(a.batch_id))
         days = a.days_remaining if a.days_remaining is not None else 9999999
-        return (0, days)
+        var = a.value_at_risk if a.value_at_risk is not None else Decimal("0.000")
+        qty = a.current_qty if a.current_qty is not None else Decimal("0.000")
+        return (0, days, -var, -qty, str(a.batch_code or a.batch_id))
 
     assessments.sort(key=sort_key)
     for rank, a in enumerate(assessments, start=1):
@@ -486,7 +499,7 @@ def find_urgent_batches(
     min_idx = _TIER_ORDER.index(min_tier)
     urgent = [a for a in all_assessments if _TIER_ORDER.index(a.risk_tier) >= min_idx]
 
-    # Sort globally: EXPIRED first, then CRITICAL, then by days ascending
-    urgent.sort(key=lambda a: (_TIER_ORDER.index(a.risk_tier) * -1, a.days_remaining or 9999))
+    # Rank the global urgent batches sequentially (1, 2, 3...) using full FEFO criteria
+    rank_batches(urgent)
     return urgent
 

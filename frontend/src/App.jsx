@@ -5,21 +5,38 @@ import {
   Clock, 
   TrendingUp, 
   ShieldCheck, 
-  RefreshCw,
-  Store as StoreIcon,
-  UploadCloud,
-  FileSpreadsheet,
-  CheckCircle2,
-  XCircle,
-  AlertCircle,
-  LineChart
+  RefreshCw, 
+  Store as StoreIcon, 
+  UploadCloud, 
+  FileSpreadsheet, 
+  CheckCircle2, 
+  XCircle, 
+  AlertCircle, 
+  LineChart,
+  Package,
+  ShoppingCart,
+  RotateCcw,
+  Truck,
+  PackageCheck,
+  Shield,
+  UserCheck
 } from 'lucide-react';
+import ProductCatalog from './components/ProductCatalog';
+import POSWorkspace from './components/POSWorkspace';
+import ReturnsWorkspace from './components/ReturnsWorkspace';
+import ProcurementWorkspace from './components/ProcurementWorkspace';
+import GRNWorkspace from './components/GRNWorkspace';
+import UnifiedLedgerWorkspace from './components/UnifiedLedgerWorkspace';
+import StockCountWorkspace from './components/StockCountWorkspace';
+import AdminWorkspace from './components/AdminWorkspace';
 
 const RAW_API_BASE = (import.meta.env.VITE_API_BASE || 'http://localhost:8000/api/v1').replace(/\/+$/, '');
 const API_BASE = RAW_API_BASE.endsWith('/api/v1') ? RAW_API_BASE : `${RAW_API_BASE}/api/v1`;
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState('pos');
+  const [currentUserRole, setCurrentUserRole] = useState('STORE_MANAGER');
+  const [currentUserName, setCurrentUserName] = useState('Priya Sharma');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -291,12 +308,83 @@ export default function App() {
         </div>
 
         <nav className="sidebar-nav">
+          {/* Group 1: Retail Operations */}
+          <div style={{ padding: '8px 12px 4px 12px', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            Store Operations
+          </div>
+
+          <div 
+            className={`nav-item ${activeTab === 'pos' ? 'active' : ''}`}
+            onClick={() => setActiveTab('pos')}
+          >
+            <ShoppingCart size={18} />
+            <span>POS Billing & Checkout</span>
+          </div>
+
+          <div 
+            className={`nav-item ${activeTab === 'returns' ? 'active' : ''}`}
+            onClick={() => setActiveTab('returns')}
+          >
+            <RotateCcw size={18} />
+            <span>Returns & Refunds</span>
+          </div>
+
+          <div 
+            className={`nav-item ${activeTab === 'products' ? 'active' : ''}`}
+            onClick={() => setActiveTab('products')}
+          >
+            <Package size={18} />
+            <span>Product Master & Barcodes</span>
+          </div>
+
+          <div 
+            className={`nav-item ${activeTab === 'procurement' ? 'active' : ''}`}
+            onClick={() => setActiveTab('procurement')}
+          >
+            <Truck size={18} />
+            <span>Suppliers & Purchase Orders</span>
+          </div>
+
+          <div 
+            className={`nav-item ${activeTab === 'grn' ? 'active' : ''}`}
+            onClick={() => setActiveTab('grn')}
+          >
+            <PackageCheck size={18} />
+            <span>Goods Receiving (GRN)</span>
+          </div>
+
+          {/* Group 2: Inventory & Ledger */}
+          <div style={{ padding: '16px 12px 4px 12px', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            Inventory & Ledger
+          </div>
+
+          <div 
+            className={`nav-item ${activeTab === 'ledger' ? 'active' : ''}`}
+            onClick={() => setActiveTab('ledger')}
+          >
+            <Boxes size={18} />
+            <span>Unified Double-Entry Ledger</span>
+          </div>
+
+          <div 
+            className={`nav-item ${activeTab === 'reconciliation' ? 'active' : ''}`}
+            onClick={() => setActiveTab('reconciliation')}
+          >
+            <ShieldCheck size={18} />
+            <span>Physical Stock Audit & Count</span>
+          </div>
+
+          {/* Group 3: AI & Intelligence */}
+          <div style={{ padding: '16px 12px 4px 12px', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            AI & Decision Support
+          </div>
+
           <div 
             className={`nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
             onClick={() => setActiveTab('dashboard')}
           >
             <TrendingUp size={18} />
-            <span>Overview & Health</span>
+            <span>Overview & Live Health</span>
           </div>
 
           <div 
@@ -305,30 +393,6 @@ export default function App() {
           >
             <LineChart size={18} />
             <span>Demand Forecast (ML)</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'uploads' ? 'active' : ''}`}
-            onClick={() => setActiveTab('uploads')}
-          >
-            <UploadCloud size={18} />
-            <span>Data Ingestion</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'ledger' ? 'active' : ''}`}
-            onClick={() => setActiveTab('ledger')}
-          >
-            <Boxes size={18} />
-            <span>Double-Entry Ledger</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'reconciliation' ? 'active' : ''}`}
-            onClick={() => setActiveTab('reconciliation')}
-          >
-            <ShieldCheck size={18} />
-            <span>Audit & Discrepancies</span>
           </div>
 
           <div 
@@ -345,6 +409,27 @@ export default function App() {
           >
             <AlertTriangle size={18} />
             <span>Action Recommendations</span>
+          </div>
+
+          <div 
+            className={`nav-item ${activeTab === 'uploads' ? 'active' : ''}`}
+            onClick={() => setActiveTab('uploads')}
+          >
+            <UploadCloud size={18} />
+            <span>Data Ingestion</span>
+          </div>
+
+          {/* Group 4: Administration */}
+          <div style={{ padding: '16px 12px 4px 12px', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            Administration
+          </div>
+
+          <div 
+            className={`nav-item ${activeTab === 'admin' ? 'active' : ''}`}
+            onClick={() => setActiveTab('admin')}
+          >
+            <Shield size={18} />
+            <span>Staff RBAC & SaaS Controls</span>
           </div>
         </nav>
       </aside>
@@ -390,15 +475,51 @@ export default function App() {
               )}
             </div>
           </div>
-          <button 
-            className="btn" 
-            onClick={() => selectedStore && loadStoreData(selectedStore.organization_id, selectedStore.id)}
-            disabled={loading}
-            style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-          >
-            <RefreshCw size={16} className={loading ? 'spin' : ''} />
-            {loading ? 'Synchronizing...' : 'Refresh Live Data'}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            {/* User Profile & Role Switcher */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 10px', background: 'var(--bg-secondary)', borderRadius: '6px', border: '1px solid var(--border)' }}>
+              <UserCheck size={16} color="var(--accent)" />
+              <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
+                <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>{currentUserName}</span>
+                <select
+                  value={currentUserRole}
+                  onChange={(e) => {
+                    const role = e.target.value;
+                    setCurrentUserRole(role);
+                    if (role === 'CASHIER') setCurrentUserName('Ramesh (Cashier)');
+                    else if (role === 'STORE_MANAGER') setCurrentUserName('Priya Sharma (Store Manager)');
+                    else if (role === 'RETAILER_ADMIN') setCurrentUserName('Arun Kumar (Retailer Admin)');
+                    else setCurrentUserName('Root Admin (Super Admin)');
+                  }}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--accent)',
+                    fontSize: '0.72rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    padding: 0,
+                    margin: 0,
+                  }}
+                >
+                  <option value="CASHIER">Role: Cashier</option>
+                  <option value="STORE_MANAGER">Role: Store Manager</option>
+                  <option value="RETAILER_ADMIN">Role: Retailer Admin</option>
+                  <option value="SUPER_ADMIN">Role: Super Admin</option>
+                </select>
+              </div>
+            </div>
+
+            <button 
+              className="btn" 
+              onClick={() => selectedStore && loadStoreData(selectedStore.organization_id, selectedStore.id)}
+              disabled={loading}
+              style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+            >
+              <RefreshCw size={16} className={loading ? 'spin' : ''} />
+              {loading ? 'Synchronizing...' : 'Refresh Live Data'}
+            </button>
+          </div>
         </div>
 
         {error && (
@@ -407,13 +528,33 @@ export default function App() {
           </div>
         )}
 
-        {/* Global Key Stats — 100% Data-Driven */}
+        {/* Global Key Stats — 100% Data-Driven Unified Ledger Truth */}
         <div className="stats-grid">
           <div className="stat-card">
             <div className="stat-label">Active Monitored SKUs</div>
             <div className="stat-value">{overview ? overview.active_skus : (loading ? '...' : 0)}</div>
             <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '4px' }}>
               {overview && overview.active_skus > 0 ? 'Live in catalog' : 'No store products'}
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <div className="stat-label">Sellable Stock On Hand</div>
+            <div className="stat-value" style={{ color: 'var(--accent)' }}>
+              {overview?.total_sellable_units !== undefined ? Math.round(Number(overview.total_sellable_units)).toLocaleString() : (loading ? '...' : 0)}
+            </div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+              Ledger verified units
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <div className="stat-label">Inventory Asset Valuation</div>
+            <div className="stat-value" style={{ color: 'var(--text-main)' }}>
+              ₹{overview?.total_inventory_valuation !== undefined ? Math.round(Number(overview.total_inventory_valuation)).toLocaleString('en-IN') : '0'}
+            </div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+              At purchase cost basis
             </div>
           </div>
 
@@ -445,6 +586,51 @@ export default function App() {
             </div>
           </div>
         </div>
+
+        {/* Product Master & Barcodes Tab */}
+        {activeTab === 'products' && (
+          <ProductCatalog 
+            apiBase={API_BASE}
+            organizationId={selectedStore?.organization_id}
+            selectedStore={selectedStore}
+          />
+        )}
+
+        {/* POS Terminal & Barcode Scanner Tab (Phase 2 Foundation) */}
+        {activeTab === 'pos' && (
+          <POSWorkspace
+            apiBase={API_BASE}
+            organizationId={selectedStore?.organization_id}
+            selectedStore={selectedStore}
+          />
+        )}
+
+        {/* Returns & Refunds Tab (Phase 6) */}
+        {activeTab === 'returns' && (
+          <ReturnsWorkspace
+            apiBase={API_BASE}
+            organizationId={selectedStore?.organization_id}
+            selectedStore={selectedStore}
+          />
+        )}
+
+        {/* Procurement & Purchase Orders Tab (Phase 3) */}
+        {activeTab === 'procurement' && (
+          <ProcurementWorkspace
+            apiBase={API_BASE}
+            organizationId={selectedStore?.organization_id}
+            selectedStore={selectedStore}
+          />
+        )}
+
+        {/* Goods Receiving (GRN) Tab (Phase 4) */}
+        {activeTab === 'grn' && (
+          <GRNWorkspace
+            apiBase={API_BASE}
+            organizationId={selectedStore?.organization_id}
+            selectedStore={selectedStore}
+          />
+        )}
 
         {/* Demand Forecasting Tab (LightGBM Trained Model) */}
         {activeTab === 'forecasting' && (
@@ -1043,39 +1229,13 @@ export default function App() {
           </>
         )}
 
-        {/* Ledger View */}
+        {/* Unified Double-Entry Ledger View (Phase 7) */}
         {activeTab === 'ledger' && (
-          <div className="card">
-            <div className="card-title">
-              <span>Audit Trail (Movements & Balance Constraints)</span>
-            </div>
-            {recentMovements.length > 0 ? (
-              <table>
-                <thead>
-                  <tr>
-                    <th>Timestamp</th>
-                    <th>Type</th>
-                    <th>Total Delta</th>
-                    <th>Document Reference</th>
-                    <th>Integrity Verification</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {recentMovements.map(m => (
-                    <tr key={m.id}>
-                      <td>{new Date(m.occurred_at).toLocaleString()}</td>
-                      <td><strong>{m.movement_type}</strong></td>
-                      <td>{m.quantity_delta}</td>
-                      <td>{m.external_document_id || 'N/A'}</td>
-                      <td><span className="badge badge-safe">POSTED & BALANCED</span></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <p style={{ color: 'var(--text-muted)', padding: '16px 0' }}>No ledger entries found.</p>
-            )}
-          </div>
+          <UnifiedLedgerWorkspace
+            apiBase={API_BASE}
+            organizationId={selectedStore?.organization_id}
+            selectedStore={selectedStore}
+          />
         )}
 
         {/* Perishables View */}
@@ -1149,23 +1309,13 @@ export default function App() {
           </div>
         )}
 
-        {/* Audit & Discrepancies View */}
+        {/* Audit & Discrepancies View (Phase Eight Stock Count & Physical Reconciliation) */}
         {activeTab === 'reconciliation' && (
-          <div className="card">
-            <div className="card-title">
-              <span>Physical Stock Audit Reconciliation</span>
-            </div>
-            <p style={{ color: 'var(--text-muted)', marginBottom: '16px' }}>
-              Physical floor counts are reconciled against double-entry ledger balances at transaction commit.
-            </p>
-            <div style={{ padding: '24px', background: 'var(--bg-secondary)', borderRadius: '8px', border: '1px dashed var(--border)', textAlign: 'center' }}>
-              <ShieldCheck size={36} color="var(--accent)" style={{ margin: '0 auto 12px auto' }} />
-              <h3 style={{ fontSize: '1.05rem', marginBottom: '6px' }}>Ready for Stock Count Session</h3>
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', maxWidth: '450px', margin: '0 auto' }}>
-                Physical counts submitted through the auditor interface will automatically compute discrepancies, identify shrinkage vs. misclassifications, and generate suggested corrections.
-              </p>
-            </div>
-          </div>
+          <StockCountWorkspace
+            apiBase={API_BASE}
+            organizationId={selectedStore?.organization_id}
+            selectedStore={selectedStore}
+          />
         )}
 
         {/* Recommendations View */}
@@ -1281,6 +1431,16 @@ export default function App() {
               )}
             </div>
           </div>
+        )}
+
+        {/* Enterprise Staff RBAC & SaaS Controls Tab */}
+        {activeTab === 'admin' && (
+          <AdminWorkspace
+            apiBase={API_BASE}
+            organizationId={selectedStore?.organization_id}
+            selectedStore={selectedStore}
+            currentUserRole={currentUserRole}
+          />
         )}
       </main>
     </div>

@@ -12,11 +12,13 @@ from sqlalchemy.orm import Session
 from app.db.session import SessionLocal
 from app.schemas.inventory import (
     BatchBalancesResponse,
+    LedgerIntegrityCheckResponse,
     MovementCreate,
     MovementResponse,
     ReclassifyCreate,
     ReversalCreate,
     StockBalanceResponse,
+    StoreStockSummaryResponse,
     TransferCreate,
 )
 from app.services import ledger
@@ -169,17 +171,85 @@ def get_batches(
 
 
 @router.get(
+    "/balances/store",
+    response_model=StoreStockSummaryResponse,
+    summary="Get comprehensive store-wide stock balance matrix with valuation and status",
+)
+def get_store_stock_summary(
+    organization_id: uuid.UUID = Query(..., description="Organization scope"),
+    store_id: uuid.UUID = Query(..., description="Store to query"),
+    search: Optional[str] = Query(None, description="Search by SKU, product name, or category"),
+    low_stock_only: bool = Query(False, description="Filter for low stock or out of stock SKUs only"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+):
+    return ledger.get_store_stock_summary(
+        db=db,
+        organization_id=organization_id,
+        store_id=store_id,
+        search=search,
+        low_stock_only=low_stock_only,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/integrity",
+    response_model=LedgerIntegrityCheckResponse,
+    summary="Audit double-entry ledger balance integrity and zero imbalance proof",
+)
+def check_ledger_integrity(
+    organization_id: uuid.UUID = Query(..., description="Organization scope"),
+    store_id: uuid.UUID = Query(..., description="Store scope"),
+    db: Session = Depends(get_db),
+):
+    return ledger.verify_ledger_integrity(
+        db=db,
+        organization_id=organization_id,
+        store_id=store_id,
+    )
+
+
+@router.get(
     "/history",
     response_model=List[MovementResponse],
-    summary="Get movement ledger history",
+    summary="Get movement ledger history with filtering",
 )
 def get_history(
     organization_id: uuid.UUID = Query(...),
     store_id: Optional[uuid.UUID] = Query(None),
     product_id: Optional[uuid.UUID] = Query(None),
+    movement_type: Optional[str] = Query(None, description="Filter by movement type (SALE, GRN_RECEIPT, etc.)"),
+    search: Optional[str] = Query(None, description="Search document ID, notes, or idempotency key"),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ):
-    return ledger.get_movement_history(db, organization_id, store_id, product_id, limit, offset)
+    def _unwrap(val, default_val=None):
+        if hasattr(val, "default"):
+            from pydantic_core import PydanticUndefined
+            if val.default is None or val.default is ... or val.default is PydanticUndefined:
+                return default_val
+            return val.default
+        return val if val is not None else default_val
+
+    store_id_val = _unwrap(store_id)
+    product_id_val = _unwrap(product_id)
+    movement_type_val = _unwrap(movement_type)
+    search_val = _unwrap(search)
+    limit_val = int(_unwrap(limit, 50))
+    offset_val = int(_unwrap(offset, 0))
+
+    return ledger.get_movement_history(
+        db=db,
+        organization_id=organization_id,
+        store_id=store_id_val,
+        product_id=product_id_val,
+        movement_type=movement_type_val,
+        search=search_val,
+        limit=limit_val,
+        offset=offset_val,
+    )
 

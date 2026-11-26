@@ -22,17 +22,21 @@ from app.models.core import (
     MovementType,
     Organization,
     Product,
+    ProductBarcode,
     Store,
     StoreProduct,
 )
 from app.schemas.inventory import (
     BatchBalanceItem,
     BatchBalancesResponse,
+    LedgerIntegrityCheckResponse,
     MovementCreate,
     PostingSpec,
     ReclassifyCreate,
     ReversalCreate,
     StockBalanceResponse,
+    StoreProductStockItem,
+    StoreStockSummaryResponse,
     TransferCreate,
 )
 
@@ -520,10 +524,12 @@ def get_movement_history(
     organization_id: uuid.UUID,
     store_id: uuid.UUID | None = None,
     product_id: uuid.UUID | None = None,
+    movement_type: MovementType | str | None = None,
+    search: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> Sequence[InventoryMovement]:
-    """Retrieve chronologically ordered inventory movement history with postings."""
+    """Retrieve chronologically ordered inventory movement history with postings and optional filters."""
     stmt = (
         select(InventoryMovement)
         .options(selectinload(InventoryMovement.postings))
@@ -533,7 +539,256 @@ def get_movement_history(
         stmt = stmt.where(InventoryMovement.store_id == store_id)
     if product_id:
         stmt = stmt.where(InventoryMovement.product_id == product_id)
+    if movement_type:
+        mt_val = movement_type.value if hasattr(movement_type, "value") else str(movement_type).upper()
+        stmt = stmt.where(InventoryMovement.movement_type == mt_val)
+    if search and search.strip():
+        s = f"%{search.strip()}%"
+        stmt = stmt.where(
+            (InventoryMovement.external_document_id.ilike(s))
+            | (InventoryMovement.notes.ilike(s))
+            | (InventoryMovement.idempotency_key.ilike(s))
+        )
 
     stmt = stmt.order_by(InventoryMovement.occurred_at.desc(), InventoryMovement.id.desc())
     stmt = stmt.limit(limit).offset(offset)
     return db.execute(stmt).scalars().all()
+
+
+def get_store_stock_summary(
+    db: Session,
+    organization_id: uuid.UUID,
+    store_id: uuid.UUID,
+    search: str | None = None,
+    low_stock_only: bool = False,
+    limit: int = 100,
+    offset: int = 0,
+) -> StoreStockSummaryResponse:
+    """
+    Compute comprehensive store stock balance matrix across all products.
+    Returns sellable, quarantined, physical quantities, valuation, and stock statuses.
+    """
+    store = db.execute(
+        select(Store).where(Store.organization_id == organization_id, Store.id == store_id)
+    ).scalar_one_or_none()
+    store_name = store.name if store else None
+
+    # Fetch store products and products
+    sp_stmt = (
+        select(StoreProduct, Product)
+        .join(Product, Product.id == StoreProduct.product_id)
+        .where(
+            StoreProduct.organization_id == organization_id,
+            StoreProduct.store_id == store_id,
+        )
+    )
+    rows = db.execute(sp_stmt).all()
+    if not rows:
+        p_stmt = select(Product).where(Product.organization_id == organization_id)
+        prods = db.execute(p_stmt).scalars().all()
+        prod_pairs = [(None, p) for p in prods]
+    else:
+        prod_pairs = [(sp, p) for sp, p in rows]
+
+    # Pre-fetch balances in 1 query
+    balances_map = get_store_stock_balances(db, organization_id, store_id)
+
+    # Pre-fetch batch counts in 1 query
+    batch_counts_stmt = (
+        select(Batch.product_id, func.count(Batch.id))
+        .where(Batch.organization_id == organization_id, Batch.store_id == store_id)
+        .group_by(Batch.product_id)
+    )
+    batch_count_map = {pid: count for pid, count in db.execute(batch_counts_stmt).all()}
+
+    # Pre-fetch primary barcodes in 1 query
+    bc_stmt = (
+        select(ProductBarcode.product_id, ProductBarcode.barcode)
+        .where(ProductBarcode.organization_id == organization_id, ProductBarcode.is_primary == True)
+    )
+    barcode_map = {pid: bc for pid, bc in db.execute(bc_stmt).all()}
+
+    items: list[StoreProductStockItem] = []
+    total_sellable = Decimal("0.000")
+    total_quarantined = Decimal("0.000")
+    total_valuation = Decimal("0.000")
+    in_stock_skus = 0
+    low_stock_skus = 0
+    out_of_stock_skus = 0
+
+    search_lower = search.strip().lower() if search and search.strip() else None
+
+    for sp, prod in prod_pairs:
+        if search_lower:
+            match_sku = search_lower in prod.sku.lower()
+            match_name = search_lower in prod.name.lower()
+            match_cat = prod.category and search_lower in prod.category.lower()
+            if not (match_sku or match_name or match_cat):
+                continue
+
+        bal = balances_map.get(prod.id)
+        sellable = bal.sellable if bal else Decimal("0.000")
+        quarantined = bal.quarantined if bal else Decimal("0.000")
+        physical = sellable + quarantined
+
+        reorder_lvl = sp.reorder_level if sp else None
+        target_lvl = sp.target_stock_level if sp else None
+        store_sp = sp.store_selling_price if sp else None
+
+        if sellable <= Decimal("0.000"):
+            status_val = "OUT_OF_STOCK"
+            out_of_stock_skus += 1
+        elif reorder_lvl is not None and sellable <= reorder_lvl:
+            status_val = "LOW_STOCK"
+            low_stock_skus += 1
+        else:
+            status_val = "IN_STOCK"
+            in_stock_skus += 1
+
+        if low_stock_only and status_val not in ("LOW_STOCK", "OUT_OF_STOCK"):
+            continue
+
+        item_valuation = (sellable * prod.base_purchase_price).quantize(Decimal("0.001"))
+        total_sellable += sellable
+        total_quarantined += quarantined
+        total_valuation += item_valuation
+
+        items.append(
+            StoreProductStockItem(
+                product_id=prod.id,
+                sku=prod.sku,
+                name=prod.name,
+                category=prod.category,
+                unit_of_measure=prod.unit_of_measure,
+                barcode=barcode_map.get(prod.id),
+                base_purchase_price=prod.base_purchase_price,
+                base_selling_price=prod.base_selling_price,
+                store_selling_price=store_sp,
+                tax_rate_pct=prod.tax_rate_pct,
+                sellable=sellable,
+                quarantined=quarantined,
+                physical=physical,
+                inventory_valuation=item_valuation,
+                reorder_level=reorder_lvl,
+                target_stock_level=target_lvl,
+                stock_status=status_val,
+                batch_count=batch_count_map.get(prod.id, 0),
+            )
+        )
+
+    status_sort_order = {"OUT_OF_STOCK": 0, "LOW_STOCK": 1, "IN_STOCK": 2}
+    items.sort(key=lambda x: (status_sort_order.get(x.stock_status, 3), x.name))
+
+    total_items = len(items)
+    paginated_items = items[offset : offset + limit]
+
+    return StoreStockSummaryResponse(
+        organization_id=organization_id,
+        store_id=store_id,
+        store_name=store_name,
+        total_skus=len(prod_pairs),
+        in_stock_skus=in_stock_skus,
+        low_stock_skus=low_stock_skus,
+        out_of_stock_skus=out_of_stock_skus,
+        total_sellable_units=total_sellable,
+        total_quarantined_units=total_quarantined,
+        total_physical_units=total_sellable + total_quarantined,
+        total_inventory_valuation=total_valuation,
+        items=paginated_items,
+        total_items_count=total_items,
+        limit=limit,
+        offset=offset,
+    )
+
+
+def verify_ledger_integrity(
+    db: Session,
+    organization_id: uuid.UUID,
+    store_id: uuid.UUID,
+) -> LedgerIntegrityCheckResponse:
+    """
+    Exhaustively audit 100% of movements and postings for the store,
+    verifying mathematical delta balancing and zero imbalance anomalies.
+    """
+    now_utc = datetime.now(timezone.utc)
+
+    total_mv = db.execute(
+        select(func.count(InventoryMovement.id)).where(
+            InventoryMovement.organization_id == organization_id,
+            InventoryMovement.store_id == store_id,
+        )
+    ).scalar() or 0
+
+    total_postings = db.execute(
+        select(func.count(InventoryMovementPosting.id))
+        .join(InventoryMovement, InventoryMovement.id == InventoryMovementPosting.movement_id)
+        .where(
+            InventoryMovement.organization_id == organization_id,
+            InventoryMovement.store_id == store_id,
+        )
+    ).scalar() or 0
+
+    audit_stmt = (
+        select(
+            InventoryMovement.id,
+            InventoryMovement.movement_type,
+            InventoryMovement.quantity_delta.label("expected"),
+            func.coalesce(func.sum(InventoryMovementPosting.quantity_delta), Decimal("0.000")).label("actual"),
+            func.count(InventoryMovementPosting.id).label("p_count"),
+        )
+        .outerjoin(InventoryMovementPosting, InventoryMovementPosting.movement_id == InventoryMovement.id)
+        .where(
+            InventoryMovement.organization_id == organization_id,
+            InventoryMovement.store_id == store_id,
+        )
+        .group_by(InventoryMovement.id, InventoryMovement.movement_type, InventoryMovement.quantity_delta)
+    )
+    rows = db.execute(audit_stmt).all()
+
+    imbalances = []
+    balanced_count = 0
+
+    for r in rows:
+        mv_type = r.movement_type
+        expected = r.expected
+        actual = r.actual
+        p_count = r.p_count
+
+        if mv_type == MovementType.RECLASSIFY:
+            if expected == Decimal("0.000") and actual == Decimal("0.000") and p_count == 2:
+                balanced_count += 1
+            else:
+                imbalances.append({
+                    "movement_id": str(r.id),
+                    "movement_type": str(mv_type),
+                    "expected_delta": str(expected),
+                    "actual_posting_sum": str(actual),
+                    "posting_count": p_count,
+                    "error": "RECLASSIFY must have 2 postings summing to 0",
+                })
+        else:
+            if expected == actual and p_count >= 1:
+                balanced_count += 1
+            else:
+                imbalances.append({
+                    "movement_id": str(r.id),
+                    "movement_type": str(mv_type),
+                    "expected_delta": str(expected),
+                    "actual_posting_sum": str(actual),
+                    "posting_count": p_count,
+                    "error": f"Sum of postings ({actual}) does not equal movement delta ({expected})",
+                })
+
+    status_str = "HEALTHY" if len(imbalances) == 0 else "DISCREPANCY"
+
+    return LedgerIntegrityCheckResponse(
+        organization_id=organization_id,
+        store_id=store_id,
+        status=status_str,
+        total_movements=total_mv,
+        total_postings=total_postings,
+        balanced_movements=balanced_count,
+        imbalanced_movements=len(imbalances),
+        imbalance_details=imbalances[:10],
+        checked_at=now_utc,
+    )

@@ -217,6 +217,40 @@ def execute_recommendation(
     rec.resolution_notes = (
         f"{rec.resolution_notes or ''}\nExecuted: {execution_notes}".strip()
     )
+
+    # If action is MARKDOWN_REVIEW, automatically update StoreProduct selling price to live POS
+    if rec.action_type == "MARKDOWN_REVIEW":
+        from app.models.core import Product, StoreProduct
+        sp = db.execute(
+            select(StoreProduct).where(
+                StoreProduct.organization_id == rec.organization_id,
+                StoreProduct.store_id == rec.store_id,
+                StoreProduct.product_id == rec.product_id,
+            )
+        ).scalar_one_or_none()
+        prod = db.execute(
+            select(Product).where(
+                Product.organization_id == rec.organization_id,
+                Product.id == rec.product_id,
+            )
+        ).scalar_one_or_none()
+
+        if sp and prod:
+            curr_price = sp.store_selling_price or prod.base_selling_price
+            # Dynamic markdown percentage (25% to 40% based on shelf-life risk)
+            discount_pct = Decimal("0.25")
+            if rec.detail and "markdown_pct" in rec.detail:
+                try:
+                    discount_pct = Decimal(str(rec.detail["markdown_pct"])) / Decimal("100")
+                except Exception:
+                    pass
+            new_price = curr_price * (Decimal("1.000") - discount_pct)
+            # Ensure price does not breach base purchase cost floor if cost is set
+            if prod.base_purchase_price and prod.base_purchase_price > Decimal("0.000"):
+                new_price = max(new_price, prod.base_purchase_price)
+            sp.store_selling_price = new_price.quantize(Decimal("0.001"))
+            rec.resolution_notes += f" [Live POS price updated from ₹{curr_price} to ₹{sp.store_selling_price}]"
+
     db.commit()
     db.refresh(rec)
     return rec

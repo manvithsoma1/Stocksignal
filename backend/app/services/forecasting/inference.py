@@ -21,10 +21,18 @@ except ImportError:
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.models.core import Product, Store, StoreProduct
+from app.models.core import (
+    BucketType,
+    InventoryMovement,
+    InventoryMovementPosting,
+    MovementType,
+    Product,
+    Store,
+    StoreProduct,
+)
 from app.services import ledger
 
 MODEL_PATH = Path(__file__).resolve().parent / "models" / "m5_lightgbm.txt"
@@ -103,23 +111,22 @@ def forecast_sku_demand(
     current_stock = float(bal.sellable)
 
     # 3. Query historical sales time series from ledger postings
-    sales_query = text(
-        """
-        SELECT DATE(m.occurred_at) as sale_date, COALESCE(SUM(ABS(p.quantity_delta)), 0) as daily_units
-        FROM inventory_movement_postings p
-        JOIN inventory_movements m ON m.id = p.movement_id
-        WHERE m.organization_id = :org_id
-          AND m.store_id = :store_id
-          AND m.product_id = :product_id
-          AND m.movement_type = 'SALE'
-          AND p.bucket_type = 'SELLABLE'
-        GROUP BY DATE(m.occurred_at)
-        ORDER BY sale_date ASC
-        """
+    sale_date_expr = func.date(InventoryMovement.occurred_at).label("sale_date")
+    daily_units_expr = func.coalesce(func.sum(func.abs(InventoryMovementPosting.quantity_delta)), 0).label("daily_units")
+    sales_stmt = (
+        select(sale_date_expr, daily_units_expr)
+        .join(InventoryMovement, InventoryMovement.id == InventoryMovementPosting.movement_id)
+        .where(
+            InventoryMovement.organization_id == org_id,
+            InventoryMovement.store_id == store_id,
+            InventoryMovement.product_id == product_id,
+            InventoryMovement.movement_type == MovementType.SALE,
+            InventoryMovementPosting.bucket_type == BucketType.SELLABLE,
+        )
+        .group_by(sale_date_expr)
+        .order_by(sale_date_expr.asc())
     )
-    daily_rows = db.execute(sales_query, {
-        "org_id": org_id, "store_id": store_id, "product_id": product_id
-    }).all()
+    daily_rows = db.execute(sales_stmt).all()
 
     has_uploaded_sales = len(daily_rows) >= 7
 

@@ -146,10 +146,9 @@ class TestPerishablePureFunctions:
         assert assessment.expected_demand_before_expiry == Decimal("10.000")
         assert assessment.estimated_unsold_qty == Decimal("15.000")
         assert assessment.value_at_risk == Decimal("750.000")
-        assert assessment.confidence_level == "HIGH_CONFIDENCE"
-        assert "SKU level" in assessment.assumptions
-        assert "FEFO shelf depletion" in assessment.assumptions
-        assert "barcode batch scanning at POS" in assessment.assumptions
+        assert assessment.confidence_level == "ESTIMATED_FEFO_ROTATION"
+        assert "FEFO shelf rotation" in assessment.assumptions
+        assert "estimated potential exposure" in assessment.assumptions
 
     def test_assess_batch_low_data_confidence(self):
         """When demand is zero or unknown, assessment should flag LOW_DATA_CONFIDENCE."""
