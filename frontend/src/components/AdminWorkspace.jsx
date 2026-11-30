@@ -24,7 +24,9 @@ import {
   ArrowRight,
   Clock,
   MapPin,
-  ExternalLink
+  ExternalLink,
+  Banknote,
+  QrCode
 } from 'lucide-react';
 
 /**
@@ -85,6 +87,9 @@ export default function AdminWorkspace({
   const [newUserStoreId, setNewUserStoreId] = useState('');
 
   const [editingUser, setEditingUser] = useState(null);
+  const [editUserEmail, setEditUserEmail] = useState('');
+  const [editUserUsername, setEditUserUsername] = useState('');
+  const [editUserPassword, setEditUserPassword] = useState('');
   const [editUserRole, setEditUserRole] = useState('CASHIER');
   const [editUserStatus, setEditUserStatus] = useState('ACTIVE');
   const [editUserStoreId, setEditUserStoreId] = useState('');
@@ -93,6 +98,16 @@ export default function AdminWorkspace({
   const [editPlan, setEditPlan] = useState('GROWTH');
   const [editMaxStores, setEditMaxStores] = useState(5);
   const [editMaxUsers, setEditMaxUsers] = useState(25);
+
+  // Retailer POS-style Subscription Payment Modal
+  const [isPaySubModalOpen, setIsPaySubModalOpen] = useState(false);
+  const [subPayMonths, setSubPayMonths] = useState(1);
+  const [subPayMethod, setSubPayMethod] = useState('UPI');
+  const [subPayAmount, setSubPayAmount] = useState('7999.00');
+  const [subPayReference, setSubPayReference] = useState('');
+  const [subPaySubmitting, setSubPaySubmitting] = useState(false);
+
+  const canManageCredentials = ['SUPER_ADMIN', 'RETAILER_ADMIN', 'STORE_MANAGER'].includes(currentUserRole);
 
   // 1. Fetch Organization Overview KPIs
   const loadOverview = useCallback(async () => {
@@ -315,14 +330,20 @@ export default function AdminWorkspace({
     try {
       setLoading(true);
       setStatusMessage(null);
+      const payload = {
+        email: editUserEmail.trim() || undefined,
+        username: editUserUsername.trim() || undefined,
+        role: editUserRole,
+        status: editUserStatus,
+        store_id: editUserStoreId || null,
+      };
+      if (editUserPassword.trim()) {
+        payload.password = editUserPassword.trim();
+      }
       const res = await fetch(`${apiBase}/auth/users/${editingUser.id}?organization_id=${organizationId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          role: editUserRole,
-          status: editUserStatus,
-          store_id: editUserStoreId || null,
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (!res.ok) {
@@ -339,6 +360,47 @@ export default function AdminWorkspace({
       setStatusMessage({ type: 'error', text: `User update failed: ${err.message}` });
     } finally {
       setLoading(false);
+    }
+  };
+
+  // Handle Retailer POS-style Subscription Payment & Extension
+  const handlePaySubscription = async (e) => {
+    e.preventDefault();
+    if (!organizationId) return;
+    const monthlyRate = Number(subscription?.monthly_cost_inr ?? 7999);
+    const totalPayable = monthlyRate * Number(subPayMonths || 1);
+    const paidNum = parseFloat(subPayAmount) || totalPayable;
+    if (subPayMethod === 'CASH' && paidNum < totalPayable) {
+      setStatusMessage({ type: 'error', text: `Amount tendered (₹${paidNum.toFixed(2)}) is less than payable ₹${totalPayable.toFixed(2)}.` });
+      return;
+    }
+    try {
+      setSubPaySubmitting(true);
+      setStatusMessage(null);
+      const res = await fetch(`${apiBase}/auth/subscription/pay?organization_id=${organizationId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          months: Number(subPayMonths),
+          payment_method: subPayMethod,
+          amount_paid: totalPayable,
+          reference_number: subPayReference.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Subscription payment failed');
+      setSubscription(data);
+      setIsPaySubModalOpen(false);
+      setSubPayReference('');
+      setStatusMessage({
+        type: 'success',
+        text: `✓ Subscription extended by ${subPayMonths} month(s)! Valid until ${data.valid_until ? new Date(data.valid_until).toLocaleDateString() : 'Active'}.`,
+      });
+      await loadAuditLogs();
+    } catch (err) {
+      setStatusMessage({ type: 'error', text: `Payment failed: ${err.message}` });
+    } finally {
+      setSubPaySubmitting(false);
     }
   };
 
@@ -1041,18 +1103,25 @@ export default function AdminWorkspace({
                           {new Date(u.created_at).toLocaleDateString()}
                         </td>
                         <td>
-                          <button
-                            className="btn"
-                            onClick={() => {
-                              setEditingUser(u);
-                              setEditUserRole(u.role);
-                              setEditUserStatus(u.status);
-                              setEditUserStoreId(u.store_id || '');
-                            }}
-                            style={{ fontSize: '0.75rem', padding: '4px 8px', background: 'var(--bg-secondary)', color: 'var(--text-main)', border: '1px solid var(--border)' }}
-                          >
-                            Edit Access
-                          </button>
+                          {canManageCredentials ? (
+                            <button
+                              className="btn"
+                              onClick={() => {
+                                setEditingUser(u);
+                                setEditUserEmail(u.email || '');
+                                setEditUserUsername(u.username || '');
+                                setEditUserPassword('');
+                                setEditUserRole(u.role);
+                                setEditUserStatus(u.status);
+                                setEditUserStoreId(u.store_id || '');
+                              }}
+                              style={{ fontSize: '0.75rem', padding: '4px 8px', background: 'var(--bg-secondary)', color: 'var(--text-main)', border: '1px solid var(--border)' }}
+                            >
+                              Edit Credentials
+                            </button>
+                          ) : (
+                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Restricted</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1125,11 +1194,45 @@ export default function AdminWorkspace({
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', borderBottom: '1px solid var(--border)', paddingBottom: '8px' }}>
-                <span style={{ color: 'var(--text-muted)' }}>Subscription Validity:</span>
+                <span style={{ color: 'var(--text-muted)' }}>Monthly Subscription Cost:</span>
+                <span style={{ fontWeight: 800, color: 'var(--accent)', fontSize: '1rem' }}>
+                  ₹{Number(subscription?.monthly_cost_inr ?? 7999).toLocaleString()} / month
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', borderBottom: '1px solid var(--border)', paddingBottom: '8px' }}>
+                <span style={{ color: 'var(--text-muted)' }}>Subscription Start Date:</span>
+                <span style={{ fontWeight: 700 }}>
+                  {(subscription?.started_at || subscription?.created_at)
+                    ? new Date(subscription.started_at || subscription.created_at).toLocaleDateString()
+                    : '—'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', borderBottom: '1px solid var(--border)', paddingBottom: '8px' }}>
+                <span style={{ color: 'var(--text-muted)' }}>Subscription End Date:</span>
                 <span style={{ fontWeight: 700 }}>
                   {subscription && subscription.valid_until ? new Date(subscription.valid_until).toLocaleDateString() : 'Annual Continuous'}
                 </span>
               </div>
+
+              {subscription?.cost_update_note && (
+                <div style={{
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  background: 'rgba(245, 158, 11, 0.12)',
+                  border: '1px solid rgba(245, 158, 11, 0.4)',
+                  fontSize: '0.8rem',
+                  color: '#f59e0b',
+                }}>
+                  <strong>Cost Update from Root Admin:</strong> {subscription.cost_update_note}
+                  {subscription.cost_updated_at && (
+                    <span style={{ display: 'block', fontSize: '0.72rem', opacity: 0.85, marginTop: '2px' }}>
+                      Updated on {new Date(subscription.cost_updated_at).toLocaleString()}
+                    </span>
+                  )}
+                </div>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', borderBottom: '1px solid var(--border)', paddingBottom: '8px' }}>
                 <span style={{ color: 'var(--text-muted)' }}>Audit Log Retention:</span>
@@ -1137,19 +1240,38 @@ export default function AdminWorkspace({
               </div>
             </div>
 
-            {currentUserRole === 'SUPER_ADMIN' ? (
-              <button
-                className="btn btn-primary"
-                onClick={() => setIsEditSubModalOpen(true)}
-                style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
-              >
-                <Edit2 size={16} /> Modify Plan &amp; Resource Quotas
-              </button>
-            ) : (
-              <div style={{ padding: '10px 12px', borderRadius: '6px', background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: '0.8rem', color: 'var(--text-muted)', textAlign: 'center' }}>
-                Plan &amp; quota changes are managed by StockSignal Platform Support (Root Admin).
-              </div>
-            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {(currentUserRole === 'RETAILER_ADMIN' || currentUserRole === 'SUPER_ADMIN') && (
+                <button
+                  className="btn btn-primary"
+                  onClick={() => {
+                    const rate = Number(subscription?.monthly_cost_inr ?? 7999);
+                    setSubPayMonths(1);
+                    setSubPayMethod('UPI');
+                    setSubPayAmount(rate.toFixed(2));
+                    setSubPayReference('');
+                    setIsPaySubModalOpen(true);
+                  }}
+                  style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '12px' }}
+                >
+                  <CreditCard size={16} /> Pay / Extend Subscription
+                </button>
+              )}
+
+              {currentUserRole === 'SUPER_ADMIN' ? (
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => setIsEditSubModalOpen(true)}
+                  style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+                >
+                  <Edit2 size={16} /> Modify Plan &amp; Resource Quotas
+                </button>
+              ) : (
+                <div style={{ padding: '10px 12px', borderRadius: '6px', background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: '0.8rem', color: 'var(--text-muted)', textAlign: 'center' }}>
+                  Plan tier &amp; pricing are managed by StockSignal Platform Owner (Root Admin).
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="card" style={{ padding: '24px' }}>
@@ -1499,26 +1621,63 @@ export default function AdminWorkspace({
         </div>
       )}
 
-      {/* -------------------- MODAL: EDIT STAFF USER -------------------- */}
+      {/* -------------------- MODAL: EDIT STAFF CREDENTIALS & ACCESS -------------------- */}
       {editingUser && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px' }}>
-          <div className="card" style={{ maxWidth: '440px', width: '100%', padding: '24px' }}>
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px', overflowY: 'auto' }}>
+          <div className="card" style={{ maxWidth: '460px', width: '100%', padding: '24px' }}>
             <h3 style={{ fontSize: '1.2rem', fontWeight: 700, margin: '0 0 16px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Edit2 size={20} color="var(--accent)" />
-              Edit Staff: {editingUser.full_name}
+              Edit Credentials: {editingUser.full_name}
             </h3>
-            <form onSubmit={handleUpdateUser} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <form onSubmit={handleUpdateUser} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>Role Permission</label>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>Login Email</label>
+                <input
+                  type="email"
+                  required
+                  value={editUserEmail}
+                  onChange={(e) => setEditUserEmail(e.target.value)}
+                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>Username (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="e.g. cashier_01"
+                  value={editUserUsername}
+                  onChange={(e) => setEditUserUsername(e.target.value)}
+                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>New Password (Leave blank to keep unchanged)</label>
+                <input
+                  type="password"
+                  minLength={6}
+                  placeholder="Min 6 characters to reset password"
+                  value={editUserPassword}
+                  onChange={(e) => setEditUserPassword(e.target.value)}
+                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>Role Permission</label>
                 <select
                   value={editUserRole}
                   onChange={(e) => setEditUserRole(e.target.value)}
                   style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
                 >
                   <option value="CASHIER">CASHIER</option>
-                  <option value="STORE_MANAGER">STORE MANAGER</option>
-                  <option value="RETAILER_ADMIN">RETAILER ADMIN</option>
-                  <option value="SUPER_ADMIN">SUPER ADMIN</option>
+                  <option value="INVENTORY_EXECUTIVE">INVENTORY EXECUTIVE</option>
+                  <option value="PROCUREMENT_EXECUTIVE">PROCUREMENT EXECUTIVE</option>
+                  <option value="SUPERVISOR">SUPERVISOR</option>
+                  {currentUserRole !== 'STORE_MANAGER' && <option value="STORE_MANAGER">STORE MANAGER</option>}
+                  {currentUserRole !== 'STORE_MANAGER' && <option value="RETAILER_ADMIN">RETAILER ADMIN</option>}
+                  {currentUserRole === 'SUPER_ADMIN' && <option value="SUPER_ADMIN">SUPER ADMIN</option>}
                 </select>
               </div>
 
@@ -1613,6 +1772,164 @@ export default function AdminWorkspace({
           </div>
         </div>
       )}
+
+      {/* -------------------- MODAL: POS-STYLE SUBSCRIPTION PAYMENT -------------------- */}
+      {isPaySubModalOpen && (() => {
+        const monthlyRate = Number(subscription?.monthly_cost_inr ?? 7999);
+        const payableTotal = monthlyRate * Number(subPayMonths || 1);
+        const currentEnd = subscription?.valid_until ? new Date(subscription.valid_until) : new Date();
+        const baseDate = currentEnd > new Date() ? currentEnd : new Date();
+        const nextEnd = new Date(baseDate.getTime() + (subPayMonths === 12 ? 365 : subPayMonths * 30) * 86400000);
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px', overflowY: 'auto' }}>
+            <div className="card" style={{ maxWidth: '480px', width: '100%', padding: '24px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+                <h3 style={{ fontSize: '1.15rem', fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <CreditCard size={20} color="var(--accent)" />
+                  Subscription Checkout ({subscription?.plan_name || 'GROWTH'})
+                </h3>
+                <button type="button" className="btn" onClick={() => setIsPaySubModalOpen(false)} style={{ padding: '4px 8px' }}>✕</button>
+              </div>
+
+              <form onSubmit={handlePaySubscription}>
+                {/* Summary Box (POS-style) */}
+                <div style={{ padding: '14px', background: 'var(--bg-secondary)', borderRadius: '8px', border: '1px solid var(--border)', marginBottom: '16px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '6px' }}>
+                    <span>Monthly Rate:</span>
+                    <span>₹{monthlyRate.toLocaleString()} / month</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '6px' }}>
+                    <span>New Valid Until:</span>
+                    <span style={{ fontWeight: 600, color: 'var(--text-main)' }}>{nextEnd.toLocaleDateString()}</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--border)', paddingTop: '8px', marginTop: '6px' }}>
+                    <span style={{ fontWeight: 700 }}>Grand Total Payable:</span>
+                    <span style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--accent)' }}>₹{payableTotal.toLocaleString()}</span>
+                  </div>
+                </div>
+
+                {/* Extension Duration Selector */}
+                <div style={{ marginBottom: '14px' }}>
+                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: '6px' }}>Extension Period</label>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
+                    {[1, 3, 6, 12].map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`btn ${subPayMonths === m ? 'btn-primary' : 'btn-secondary'}`}
+                        style={{ fontSize: '0.78rem', padding: '8px 6px' }}
+                        onClick={() => {
+                          setSubPayMonths(m);
+                          setSubPayAmount((monthlyRate * m).toFixed(2));
+                        }}
+                      >
+                        {m === 12 ? '1 Year' : `${m} Mo`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 3-Column POS Tender Selector */}
+                <div style={{ marginBottom: '16px' }}>
+                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: '6px' }}>Payment Method</label>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
+                    <button
+                      type="button"
+                      onClick={() => { setSubPayMethod('CASH'); setSubPayAmount(payableTotal.toFixed(2)); }}
+                      className={`btn ${subPayMethod === 'CASH' ? 'btn-primary' : 'btn-secondary'}`}
+                      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', padding: '12px 8px' }}
+                    >
+                      <Banknote size={20} />
+                      <span>Cash</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setSubPayMethod('UPI'); setSubPayAmount(payableTotal.toFixed(2)); }}
+                      className={`btn ${subPayMethod === 'UPI' ? 'btn-primary' : 'btn-secondary'}`}
+                      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', padding: '12px 8px' }}
+                    >
+                      <QrCode size={20} />
+                      <span>UPI / QR</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setSubPayMethod('CARD'); setSubPayAmount(payableTotal.toFixed(2)); }}
+                      className={`btn ${subPayMethod === 'CARD' ? 'btn-primary' : 'btn-secondary'}`}
+                      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', padding: '12px 8px' }}
+                    >
+                      <CreditCard size={20} />
+                      <span>Card / POS</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Cash Tender */}
+                {subPayMethod === 'CASH' && (
+                  <div style={{ marginBottom: '16px', padding: '12px', background: 'var(--bg-secondary)', borderRadius: '8px' }}>
+                    <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: '6px' }}>Cash Tendered (₹)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={subPayAmount}
+                      onChange={(e) => setSubPayAmount(e.target.value)}
+                      style={{ width: '100%', fontSize: '1.05rem', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-primary)', color: 'var(--text-main)' }}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', borderTop: '1px solid var(--border)', paddingTop: '8px' }}>
+                      <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Change to Return:</span>
+                      <span style={{ fontSize: '1.1rem', fontWeight: 700, color: (parseFloat(subPayAmount) || 0) >= payableTotal ? '#10b981' : '#f87171' }}>
+                        ₹{Math.max(0, (parseFloat(subPayAmount) || 0) - payableTotal).toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* UPI QR Display */}
+                {subPayMethod === 'UPI' && (
+                  <div style={{ marginBottom: '16px', padding: '14px', background: 'var(--bg-secondary)', borderRadius: '8px', border: '1px solid var(--border)', textAlign: 'center' }}>
+                    <div style={{ fontSize: '0.88rem', fontWeight: 700, marginBottom: '8px' }}>
+                      Scan StockSignal UPI QR — Payable: <span style={{ color: 'var(--accent)' }}>₹{payableTotal.toLocaleString()}</span>
+                    </div>
+                    {subscription?.billing_qr_data_url ? (
+                      <img
+                        src={subscription.billing_qr_data_url}
+                        alt="Platform Billing UPI QR"
+                        style={{ width: '180px', height: '180px', objectFit: 'contain', background: '#ffffff', padding: '8px', borderRadius: '8px', border: '1px solid var(--border)' }}
+                      />
+                    ) : (
+                      <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', background: '#ffffff', padding: '12px', borderRadius: '8px', color: '#111827' }}>
+                        <QrCode size={120} strokeWidth={1.5} />
+                        <span style={{ fontSize: '0.72rem', fontWeight: 700, marginTop: '4px' }}>stocksignal@upi</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Reference / UTR */}
+                <div style={{ marginBottom: '16px' }}>
+                  <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                    Transaction / UTR Reference (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. UPI-4321987654"
+                    value={subPayReference}
+                    onChange={(e) => setSubPayReference(e.target.value)}
+                    style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                  <button type="button" className="btn" onClick={() => setIsPaySubModalOpen(false)}>Cancel</button>
+                  <button type="submit" className="btn btn-primary" disabled={subPaySubmitting}>
+                    <CheckCircle2 size={16} style={{ marginRight: '6px' }} />
+                    {subPaySubmitting ? 'Processing...' : `Complete Payment (₹${payableTotal.toLocaleString()})`}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

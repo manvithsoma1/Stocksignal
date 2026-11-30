@@ -32,7 +32,9 @@ class UserCreateRequest(BaseModel):
 
 class UserUpdateRequest(BaseModel):
     full_name: Optional[str] = None
+    email: Optional[str] = None
     username: Optional[str] = None
+    password: Optional[str] = Field(None, min_length=6)
     role: Optional[str] = None
     status: Optional[str] = None
     store_id: Optional[uuid.UUID] = None
@@ -110,8 +112,20 @@ class SaaSSubscriptionResponse(BaseModel):
     status: str
     max_stores: int
     max_users: int
+    monthly_cost_inr: float = 7999.0
+    started_at: Optional[datetime] = None
     valid_until: Optional[datetime] = None
+    cost_updated_at: Optional[datetime] = None
+    cost_update_note: Optional[str] = None
+    billing_qr_data_url: Optional[str] = None
     created_at: datetime
+
+
+class SubscriptionPaymentRequest(BaseModel):
+    months: int = Field(1, ge=1, le=36)
+    payment_method: str = Field("UPI")
+    amount_paid: float = Field(..., gt=0)
+    reference_number: Optional[str] = None
 
 
 class SaaSSubscriptionUpdateRequest(BaseModel):

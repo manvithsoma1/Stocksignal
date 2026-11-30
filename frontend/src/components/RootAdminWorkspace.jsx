@@ -49,6 +49,11 @@ export default function RootAdminWorkspace({ apiBase }) {
   const [editSubStatus, setEditSubStatus] = useState('ACTIVE');
   const [editMaxStores, setEditMaxStores] = useState(5);
   const [editMaxUsers, setEditMaxUsers] = useState(25);
+  const [editMonthlyCost, setEditMonthlyCost] = useState(7999);
+  const [editCostNote, setEditCostNote] = useState('');
+  const [editStartDate, setEditStartDate] = useState('');
+  const [editEndDate, setEditEndDate] = useState('');
+  const [editBillingQr, setEditBillingQr] = useState('');
   const [extendDays, setExtendDays] = useState(0);
 
   const loadPlatformData = useCallback(async () => {
@@ -143,7 +148,12 @@ export default function RootAdminWorkspace({ apiBase }) {
         status: editSubStatus,
         max_stores: Number(editMaxStores),
         max_users: Number(editMaxUsers),
+        monthly_cost_inr: Number(editMonthlyCost),
+        cost_update_note: editCostNote.trim() || undefined,
+        billing_qr_data_url: editBillingQr || '',
       };
+      if (editStartDate) body.started_at = new Date(editStartDate).toISOString();
+      if (editEndDate) body.valid_until = new Date(editEndDate).toISOString();
       if (Number(extendDays) > 0) body.extend_days = Number(extendDays);
       const res = await fetch(`${apiBase}/platform/subscriptions/${editingSubClient.id}`, {
         method: 'PATCH',
@@ -267,9 +277,11 @@ export default function RootAdminWorkspace({ apiBase }) {
                   <th>Org Status</th>
                   <th>Plan Tier</th>
                   <th>Sub Status</th>
+                  <th>Monthly Cost</th>
                   <th>Stores (Used / Limit)</th>
                   <th>Users (Used / Limit)</th>
-                  <th>Valid Until</th>
+                  <th>Start Date</th>
+                  <th>End Date</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -287,8 +299,10 @@ export default function RootAdminWorkspace({ apiBase }) {
                         {c.subscription_status}
                       </span>
                     </td>
+                    <td style={{ fontWeight: 700, color: 'var(--accent)' }}>₹{Number(c.monthly_cost_inr ?? 7999).toLocaleString()}/mo</td>
                     <td><Store size={13} style={{ display: 'inline', marginRight: '4px' }} />{c.store_count} / {c.max_stores}</td>
                     <td><Users size={13} style={{ display: 'inline', marginRight: '4px' }} />{c.user_count} / {c.max_users}</td>
+                    <td style={{ fontSize: '0.8rem' }}>{c.started_at ? new Date(c.started_at).toLocaleDateString() : '—'}</td>
                     <td style={{ fontSize: '0.8rem' }}>{c.valid_until ? new Date(c.valid_until).toLocaleDateString() : '—'}</td>
                     <td>
                       <div style={{ display: 'flex', gap: '6px' }}>
@@ -301,10 +315,15 @@ export default function RootAdminWorkspace({ apiBase }) {
                             setEditSubStatus(c.subscription_status);
                             setEditMaxStores(c.max_stores);
                             setEditMaxUsers(c.max_users);
+                            setEditMonthlyCost(c.monthly_cost_inr ?? 7999);
+                            setEditCostNote('');
+                            setEditStartDate(c.started_at ? c.started_at.slice(0, 10) : '');
+                            setEditEndDate(c.valid_until ? c.valid_until.slice(0, 10) : '');
+                            setEditBillingQr(c.billing_qr_data_url || '');
                             setExtendDays(0);
                           }}
                         >
-                          <Edit2 size={12} /> Plan / Quotas
+                          <Edit2 size={12} /> Plan / Cost
                         </button>
                         <button
                           className="btn"
@@ -382,31 +401,61 @@ export default function RootAdminWorkspace({ apiBase }) {
         </div>
       )}
 
-      {/* Modal: Update Client Subscription */}
+      {/* Modal: Update Client Subscription & Costing */}
       {editingSubClient && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px' }}>
-          <div className="card" style={{ maxWidth: '440px', width: '100%', padding: '24px' }}>
-            <h3 style={{ margin: '0 0 14px 0' }}>Manage Subscription: {editingSubClient.name}</h3>
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px', overflowY: 'auto' }}>
+          <div className="card" style={{ maxWidth: '480px', width: '100%', padding: '24px' }}>
+            <h3 style={{ margin: '0 0 14px 0' }}>Subscription &amp; Costing: {editingSubClient.name}</h3>
             <form onSubmit={handleUpdateSubscription} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Plan Tier</label>
-                <select value={editPlan} onChange={(e) => setEditPlan(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}>
-                  <option value="STARTER">STARTER (₹2,999/mo)</option>
-                  <option value="GROWTH">GROWTH (₹7,999/mo)</option>
-                  <option value="ENTERPRISE">ENTERPRISE (₹19,999/mo)</option>
-                </select>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Plan Tier</label>
+                  <select
+                    value={editPlan}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setEditPlan(next);
+                      const defaults = { STARTER: 2999, GROWTH: 7999, ENTERPRISE: 19999 };
+                      if (defaults[next]) setEditMonthlyCost(defaults[next]);
+                    }}
+                    style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}
+                  >
+                    <option value="STARTER">STARTER</option>
+                    <option value="GROWTH">GROWTH</option>
+                    <option value="ENTERPRISE">ENTERPRISE</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Subscription Status</label>
+                  <select value={editSubStatus} onChange={(e) => setEditSubStatus(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}>
+                    <option value="TRIAL">TRIAL</option>
+                    <option value="ACTIVE">ACTIVE</option>
+                    <option value="PAST_DUE">PAST_DUE</option>
+                    <option value="SUSPENDED">SUSPENDED</option>
+                    <option value="CANCELLED">CANCELLED</option>
+                    <option value="EXPIRED">EXPIRED</option>
+                  </select>
+                </div>
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Subscription Status</label>
-                <select value={editSubStatus} onChange={(e) => setEditSubStatus(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}>
-                  <option value="TRIAL">TRIAL</option>
-                  <option value="ACTIVE">ACTIVE</option>
-                  <option value="PAST_DUE">PAST_DUE</option>
-                  <option value="SUSPENDED">SUSPENDED</option>
-                  <option value="CANCELLED">CANCELLED</option>
-                </select>
+                <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Monthly Cost (₹ / month — notifies Retailer)</label>
+                <input type="number" min={0} step="1" value={editMonthlyCost} onChange={(e) => setEditMonthlyCost(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontWeight: 700 }} />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Cost Update Note (Optional — shown to Retailer)</label>
+                <input type="text" placeholder="e.g. Revised annual contract pricing" value={editCostNote} onChange={(e) => setEditCostNote(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Start Date</label>
+                  <input type="date" value={editStartDate} onChange={(e) => setEditStartDate(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>End Date</label>
+                  <input type="date" value={editEndDate} onChange={(e) => setEditEndDate(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }} />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Max Stores</label>
                   <input type="number" min={1} value={editMaxStores} onChange={(e) => setEditMaxStores(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }} />
@@ -415,14 +464,29 @@ export default function RootAdminWorkspace({ apiBase }) {
                   <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Max Users</label>
                   <input type="number" min={1} value={editMaxUsers} onChange={(e) => setEditMaxUsers(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }} />
                 </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>+ Extend Days</label>
+                  <input type="number" min={0} value={extendDays} onChange={(e) => setExtendDays(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }} />
+                </div>
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Extend Validity (Days, 0 = no change)</label>
-                <input type="number" min={0} value={extendDays} onChange={(e) => setExtendDays(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }} />
+                <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Platform Billing UPI QR (Optional, shown on Retailer Payment)</label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => setEditBillingQr(String(reader.result || ''));
+                    reader.readAsDataURL(file);
+                  }}
+                  style={{ fontSize: '0.8rem' }}
+                />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
                 <button type="button" className="btn" onClick={() => setEditingSubClient(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary" disabled={loading}>Save Subscription</button>
+                <button type="submit" className="btn btn-primary" disabled={loading}>Save Subscription &amp; Cost</button>
               </div>
             </form>
           </div>

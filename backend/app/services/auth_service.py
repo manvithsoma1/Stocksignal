@@ -153,13 +153,16 @@ def get_or_create_subscription(db: Session, org_id: uuid.UUID) -> SaaSSubscripti
         select(SaaSSubscription).where(SaaSSubscription.organization_id == org_id)
     ).scalar_one_or_none()
     if not sub:
+        now = datetime.now(timezone.utc)
         sub = SaaSSubscription(
             organization_id=org_id,
             plan_name="GROWTH",
             status="ACTIVE",
             max_stores=5,
             max_users=25,
-            valid_until=datetime.now(timezone.utc) + timedelta(days=365),
+            monthly_cost_inr=7999.00,
+            started_at=now,
+            valid_until=now + timedelta(days=365),
         )
         db.add(sub)
         db.flush()
@@ -603,20 +606,49 @@ def update_user(
     actor_role: Optional[str] = None,
     actor_id: Optional[uuid.UUID] = None,
 ) -> UserResponse:
-    """Update user attributes (role, status, store assignment) with privilege-escalation & session revocation."""
+    """Update user attributes (credentials, role, status, store assignment) with privilege-escalation & session revocation."""
+    if actor_role and actor_role.upper() not in {"SUPER_ADMIN", "RETAILER_ADMIN", "STORE_MANAGER"}:
+        raise PermissionError("Only Root Admin, Retailer Admin, or Store Manager can modify employee credentials.")
+
     user = db.execute(
         select(User).where(User.organization_id == org_id, User.id == user_id)
     ).scalar_one_or_none()
     if not user:
         raise ValueError(f"User {user_id} not found in this organization")
 
-    prev_state = f"role={user.role}, status={user.status}, store_id={user.store_id}"
+    if actor_role and actor_role.upper() == "STORE_MANAGER" and user.id != actor_id and not can_assign_role(actor_role, user.role):
+        raise PermissionError(f"Store Manager is not authorized to modify credentials for role '{user.role}'")
+
+    prev_state = f"email={user.email}, role={user.role}, status={user.status}, store_id={user.store_id}"
     revoke_sessions = False
 
     if req.full_name is not None:
         user.full_name = req.full_name.strip()
+    if getattr(req, "email", None) is not None:
+        email_clean = req.email.strip().lower()
+        if email_clean and email_clean != user.email:
+            dup_email = db.execute(
+                select(User).where(User.organization_id == org_id, User.email == email_clean, User.id != user.id)
+            ).scalar_one_or_none()
+            if dup_email:
+                raise ValueError(f"User with email '{email_clean}' already exists in this organization")
+            user.email = email_clean
+            revoke_sessions = True
     if getattr(req, "username", None) is not None:
-        user.username = req.username.strip().lower() or None
+        username_clean = req.username.strip().lower() or None
+        if username_clean and username_clean != user.username:
+            dup_uname = db.execute(
+                select(User).where(User.organization_id == org_id, User.username == username_clean, User.id != user.id)
+            ).scalar_one_or_none()
+            if dup_uname:
+                raise ValueError(f"Username '{username_clean}' already exists in this organization")
+        user.username = username_clean
+    if getattr(req, "password", None):
+        user.hashed_password = hash_password(req.password)
+        user.password_changed_at = datetime.now(timezone.utc)
+        user.failed_login_attempts = 0
+        user.locked_until = None
+        revoke_sessions = True
     if req.role is not None:
         new_role = req.role.upper()
         if new_role not in VALID_ROLES:
@@ -843,6 +875,44 @@ def update_subscription(
         resource=f"SaaSSubscription:{sub.id}",
         actor_name=actor_name,
         details=f"Plan {sub.plan_name}: max_stores={sub.max_stores}, max_users={sub.max_users}",
+    )
+    db.commit()
+    db.refresh(sub)
+    return SaaSSubscriptionResponse.model_validate(sub)
+
+
+def pay_and_extend_subscription(
+    db: Session,
+    org_id: uuid.UUID,
+    months: int,
+    payment_method: str,
+    amount_paid: float,
+    reference_number: Optional[str] = None,
+    actor_id: Optional[uuid.UUID] = None,
+    actor_name: str = "Retailer Admin",
+) -> SaaSSubscriptionResponse:
+    """Record subscription payment and extend validity from current expiry or today."""
+    sub = get_or_create_subscription(db, org_id)
+    now = datetime.now(timezone.utc)
+    if not sub.started_at:
+        sub.started_at = sub.created_at or now
+    extend_days = 365 if months == 12 else months * 30
+    base_dt = sub.valid_until if (sub.valid_until and sub.valid_until > now) else now
+    sub.valid_until = base_dt + timedelta(days=extend_days)
+    sub.status = "ACTIVE"
+
+    ref_note = f" (Ref: {reference_number.strip()})" if reference_number and reference_number.strip() else ""
+    log_audit_event(
+        db=db,
+        org_id=org_id,
+        action="SUBSCRIPTION_PAYMENT_COMPLETED",
+        resource=f"SaaSSubscription:{sub.id}",
+        actor_id=actor_id,
+        actor_name=actor_name,
+        details=(
+            f"Paid ₹{amount_paid:,.2f} via {payment_method.upper()} for {months} month(s){ref_note}. "
+            f"Valid until {sub.valid_until.date().isoformat()}."
+        ),
     )
     db.commit()
     db.refresh(sub)

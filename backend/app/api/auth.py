@@ -35,6 +35,7 @@ from app.schemas.auth import (
     PasswordResetRequest,
     SaaSSubscriptionResponse,
     SaaSSubscriptionUpdateRequest,
+    SubscriptionPaymentRequest,
     StoreCreateRequest,
     StoreListResponse,
     StoreResponse,
@@ -221,6 +222,14 @@ def get_permission_matrix(
     }
 
 
+def _ensure_credential_manager_role(actor: Optional[User]) -> None:
+    if actor is not None and actor.role.upper() not in {"SUPER_ADMIN", "RETAILER_ADMIN", "STORE_MANAGER"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Root Admin, Retailer Admin, or Store Manager can create or edit employee login credentials.",
+        )
+
+
 @router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 def create_user(
     payload: UserCreateRequest,
@@ -229,6 +238,7 @@ def create_user(
 ):
     """Create a new staff user enforcing tenant isolation, subscription quota, and role hierarchy."""
     actor = resolve_actor(current_user)
+    _ensure_credential_manager_role(actor)
     org_id = enforce_org_scope(actor, payload.organization_id)
     if actor and actor.role.upper() == "STORE_MANAGER":
         if not payload.store_id:
@@ -291,6 +301,7 @@ def update_user(
 ):
     """Update user role, status, permissions, or store assignment."""
     actor = resolve_actor(current_user)
+    _ensure_credential_manager_role(actor)
     scoped_org_id = enforce_org_scope(actor, organization_id)
     if actor and actor.role.upper() == "STORE_MANAGER" and payload.store_id:
         enforce_store_scope(db, actor, payload.store_id)
@@ -322,6 +333,7 @@ def admin_reset_user_password(
 ):
     """Administrator-initiated password reset with active session revocation."""
     actor = resolve_actor(current_user)
+    _ensure_credential_manager_role(actor)
     scoped_org_id = enforce_org_scope(actor, organization_id)
     try:
         auth_service.admin_reset_user_password(
@@ -373,6 +385,33 @@ def update_subscription(
             req=payload,
             actor_name=actor.full_name if actor else "System",
         )
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+@router.post("/subscription/pay", response_model=SaaSSubscriptionResponse)
+def pay_subscription(
+    payload: SubscriptionPaymentRequest,
+    organization_id: uuid.UUID = Query(..., description="Organization scope"),
+    current_user: User = Depends(require_role("RETAILER_ADMIN", "SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """Process retailer subscription payment and extend subscription validity."""
+    actor = resolve_actor(current_user)
+    scoped_org_id = enforce_org_scope(actor, organization_id)
+    try:
+        return auth_service.pay_and_extend_subscription(
+            db=db,
+            org_id=scoped_org_id,
+            months=payload.months,
+            payment_method=payload.payment_method,
+            amount_paid=payload.amount_paid,
+            reference_number=payload.reference_number,
+            actor_id=actor.id if actor else None,
+            actor_name=actor.full_name if actor else "Retailer Admin",
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 

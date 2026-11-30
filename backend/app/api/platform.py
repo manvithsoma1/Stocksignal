@@ -45,6 +45,7 @@ class ClientOrgCreateRequest(BaseModel):
     plan_name: str = Field(default="GROWTH")
     max_stores: int = Field(default=5, ge=1)
     max_users: int = Field(default=25, ge=1)
+    monthly_cost_inr: Optional[float] = Field(None, ge=0)
     admin_email: str = Field(..., min_length=3, max_length=200)
     admin_full_name: str = Field(..., min_length=1, max_length=150)
     admin_password: str = Field(..., min_length=6)
@@ -60,7 +61,12 @@ class PlatformSubscriptionUpdateRequest(BaseModel):
     status: Optional[str] = None  # TRIAL, ACTIVE, PAST_DUE, SUSPENDED, CANCELLED, EXPIRED
     max_stores: Optional[int] = Field(None, ge=1)
     max_users: Optional[int] = Field(None, ge=1)
+    monthly_cost_inr: Optional[float] = Field(None, ge=0)
+    cost_update_note: Optional[str] = None
+    started_at: Optional[datetime] = None
+    valid_until: Optional[datetime] = None
     extend_days: Optional[int] = Field(None, ge=1, le=3650)
+    billing_qr_data_url: Optional[str] = None
 
 
 @router.get("/overview")
@@ -79,7 +85,7 @@ def get_platform_overview(db: Session = Depends(get_db)):
     trial_subs = sum(1 for s in subs if s.status == "TRIAL")
     past_due_subs = sum(1 for s in subs if s.status in {"PAST_DUE", "SUSPENDED", "EXPIRED"})
     estimated_mrr_inr = sum(
-        PLAN_MRR_INR.get((s.plan_name or "GROWTH").upper(), 7999)
+        float(s.monthly_cost_inr) if s.monthly_cost_inr is not None else PLAN_MRR_INR.get((s.plan_name or "GROWTH").upper(), 7999)
         for s in subs
         if s.status == "ACTIVE"
     )
@@ -129,7 +135,12 @@ def list_client_organizations(db: Session = Depends(get_db)):
             "subscription_status": sub.status,
             "max_stores": sub.max_stores,
             "max_users": sub.max_users,
+            "monthly_cost_inr": float(sub.monthly_cost_inr) if sub.monthly_cost_inr is not None else PLAN_MRR_INR.get((sub.plan_name or "GROWTH").upper(), 7999),
+            "started_at": (sub.started_at or sub.created_at).isoformat() if (sub.started_at or sub.created_at) else None,
             "valid_until": sub.valid_until.isoformat() if sub.valid_until else None,
+            "cost_updated_at": sub.cost_updated_at.isoformat() if sub.cost_updated_at else None,
+            "cost_update_note": sub.cost_update_note,
+            "billing_qr_data_url": sub.billing_qr_data_url,
             "created_at": org.created_at.isoformat() if org.created_at else None,
         })
     db.commit()
@@ -157,14 +168,19 @@ def create_client_organization(
     db.add(org)
     db.flush()
 
+    now = datetime.now(timezone.utc)
+    plan_upper = payload.plan_name.strip().upper()
+    cost_inr = payload.monthly_cost_inr if payload.monthly_cost_inr is not None else float(PLAN_MRR_INR.get(plan_upper, 7999))
     sub = SaaSSubscription(
         id=uuid.uuid4(),
         organization_id=org.id,
-        plan_name=payload.plan_name.strip().upper(),
+        plan_name=plan_upper,
         status="ACTIVE",
         max_stores=payload.max_stores,
         max_users=payload.max_users,
-        valid_until=datetime.now(timezone.utc) + timedelta(days=365),
+        monthly_cost_inr=cost_inr,
+        started_at=now,
+        valid_until=now + timedelta(days=365),
     )
     db.add(sub)
     db.flush()
@@ -251,7 +267,7 @@ def update_client_subscription(
         raise HTTPException(status_code=404, detail="Client organization not found")
 
     sub = auth_service.get_or_create_subscription(db, org_id)
-    prev = f"plan={sub.plan_name}, status={sub.status}, stores={sub.max_stores}, users={sub.max_users}"
+    prev = f"plan={sub.plan_name}, status={sub.status}, cost=₹{float(sub.monthly_cost_inr or 0):,.2f}, stores={sub.max_stores}, users={sub.max_users}"
     if payload.plan_name is not None:
         sub.plan_name = payload.plan_name.strip().upper()
     if payload.status is not None:
@@ -260,9 +276,29 @@ def update_client_subscription(
         sub.max_stores = payload.max_stores
     if payload.max_users is not None:
         sub.max_users = payload.max_users
+    if payload.started_at is not None:
+        sub.started_at = payload.started_at
+    if payload.valid_until is not None:
+        sub.valid_until = payload.valid_until
     if payload.extend_days is not None:
         base_dt = sub.valid_until if (sub.valid_until and sub.valid_until > datetime.now(timezone.utc)) else datetime.now(timezone.utc)
         sub.valid_until = base_dt + timedelta(days=payload.extend_days)
+    if payload.billing_qr_data_url is not None:
+        sub.billing_qr_data_url = payload.billing_qr_data_url or None
+    if payload.monthly_cost_inr is not None:
+        old_cost = float(sub.monthly_cost_inr or 0)
+        new_cost = float(payload.monthly_cost_inr)
+        sub.monthly_cost_inr = new_cost
+        if abs(old_cost - new_cost) > 0.001 or payload.cost_update_note:
+            sub.cost_updated_at = datetime.now(timezone.utc)
+            note = (payload.cost_update_note or "").strip()
+            sub.cost_update_note = (
+                f"Root Admin updated subscription cost from ₹{old_cost:,.0f}/mo to ₹{new_cost:,.0f}/mo"
+                + (f" — {note}" if note else "")
+            )
+    elif payload.cost_update_note:
+        sub.cost_updated_at = datetime.now(timezone.utc)
+        sub.cost_update_note = payload.cost_update_note.strip()
 
     auth_service.log_audit_event(
         db=db,
@@ -271,7 +307,7 @@ def update_client_subscription(
         resource=f"SaaSSubscription:{sub.id}",
         actor_id=current_user.id,
         actor_name=current_user.full_name,
-        details=f"Root Admin updated subscription: [{prev}] -> [plan={sub.plan_name}, status={sub.status}, stores={sub.max_stores}, users={sub.max_users}]",
+        details=f"Root Admin updated subscription: [{prev}] -> [plan={sub.plan_name}, status={sub.status}, cost=₹{float(sub.monthly_cost_inr or 0):,.2f}, stores={sub.max_stores}, users={sub.max_users}]",
     )
     db.commit()
     db.refresh(sub)
@@ -282,7 +318,12 @@ def update_client_subscription(
         "status": sub.status,
         "max_stores": sub.max_stores,
         "max_users": sub.max_users,
+        "monthly_cost_inr": float(sub.monthly_cost_inr or 0),
+        "started_at": (sub.started_at or sub.created_at).isoformat() if (sub.started_at or sub.created_at) else None,
         "valid_until": sub.valid_until.isoformat() if sub.valid_until else None,
+        "cost_updated_at": sub.cost_updated_at.isoformat() if sub.cost_updated_at else None,
+        "cost_update_note": sub.cost_update_note,
+        "billing_qr_data_url": sub.billing_qr_data_url,
     }
 
 

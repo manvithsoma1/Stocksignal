@@ -624,7 +624,12 @@ class SaaSSubscription(Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")
     max_stores: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     max_users: Mapped[int] = mapped_column(Integer, nullable=False, default=25)
+    monthly_cost_inr: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=7999.00)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     valid_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cost_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cost_update_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    billing_qr_data_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
