@@ -53,6 +53,7 @@ class Store(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="Asia/Kolkata")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")
+    payment_qr_data_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     __table_args__ = (
         UniqueConstraint("organization_id", "id", name="uq_stores_org_id"),

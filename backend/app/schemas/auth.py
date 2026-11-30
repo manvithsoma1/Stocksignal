@@ -147,6 +147,7 @@ class StoreUpdateRequest(BaseModel):
     store_code: Optional[str] = None
     status: Optional[str] = None
     timezone: Optional[str] = None
+    payment_qr_data_url: Optional[str] = None
 
 
 class StoreResponse(BaseModel):
@@ -158,6 +159,7 @@ class StoreResponse(BaseModel):
     name: str
     timezone: str
     status: str
+    payment_qr_data_url: Optional[str] = None
     created_at: datetime
 
 

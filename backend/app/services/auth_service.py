@@ -972,6 +972,13 @@ def update_store(
         store.status = req.status.strip().upper()
     if req.timezone is not None:
         store.timezone = req.timezone.strip()
+    if req.payment_qr_data_url is not None:
+        qr_val = req.payment_qr_data_url.strip()
+        if qr_val and not qr_val.startswith("data:image/"):
+            raise ValueError("Invalid payment QR format. Please upload a PNG, JPG, SVG, or WebP image.")
+        if len(qr_val) > 2_000_000:
+            raise ValueError("Payment QR image is too large (max ~1.5 MB).")
+        store.payment_qr_data_url = qr_val or None
 
     log_audit_event(
         db=db,

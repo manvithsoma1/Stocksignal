@@ -106,6 +106,8 @@ export default function App() {
   // Dynamic data states
   const [overview, setOverview] = useState(null);
   const [recommendations, setRecommendations] = useState([]);
+  const [recFilter, setRecFilter] = useState('ALL');
+  const [recFeedback, setRecFeedback] = useState(null);
   const [outcomeSummary, setOutcomeSummary] = useState(null);
   const [urgentBatches, setUrgentBatches] = useState([]);
   const [recentMovements, setRecentMovements] = useState([]);
@@ -342,47 +344,101 @@ export default function App() {
 
   const handleApproveRec = async (recId) => {
     if (!selectedStore) return;
+    setRecFeedback(null);
     try {
       const res = await fetch(`${API_BASE}/decision-support/recommendations/${recId}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           organization_id: selectedStore.organization_id,
-          approver_name: 'Store Manager',
+          approver_name: authUser?.full_name || 'Store Manager',
           notes: 'Authorized via Decision Support Console',
         }),
       });
       if (res.ok) {
-        loadStoreData(selectedStore.organization_id, selectedStore.id);
+        setRecFeedback({ type: 'success', text: 'Action approved and persisted.' });
+        await loadStoreData(selectedStore.organization_id, selectedStore.id);
       } else {
         const err = await res.json();
-        alert(`Approval error: ${err.detail || 'Could not approve recommendation'}`);
+        setRecFeedback({ type: 'error', text: `Approval error: ${err.detail || 'Could not approve recommendation'}` });
       }
     } catch (e) {
-      alert(`Approval request failed: ${e.message}`);
+      setRecFeedback({ type: 'error', text: `Approval request failed: ${e.message}` });
     }
   };
 
   const handleRejectRec = async (recId) => {
     if (!selectedStore) return;
+    setRecFeedback(null);
     try {
       const res = await fetch(`${API_BASE}/decision-support/recommendations/${recId}/reject`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           organization_id: selectedStore.organization_id,
-          rejecter_name: 'Store Manager',
+          rejecter_name: authUser?.full_name || 'Store Manager',
           reason: 'Dismissed by store operator',
         }),
       });
       if (res.ok) {
-        loadStoreData(selectedStore.organization_id, selectedStore.id);
+        setRecFeedback({ type: 'success', text: 'Recommendation dismissed.' });
+        await loadStoreData(selectedStore.organization_id, selectedStore.id);
       } else {
         const err = await res.json();
-        alert(`Dismiss error: ${err.detail || 'Could not dismiss recommendation'}`);
+        setRecFeedback({ type: 'error', text: `Dismiss error: ${err.detail || 'Could not dismiss recommendation'}` });
       }
     } catch (e) {
-      alert(`Dismiss request failed: ${e.message}`);
+      setRecFeedback({ type: 'error', text: `Dismiss request failed: ${e.message}` });
+    }
+  };
+
+  const handleExecuteRec = async (recId) => {
+    if (!selectedStore) return;
+    setRecFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE}/decision-support/recommendations/${recId}/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          organization_id: selectedStore.organization_id,
+          execution_notes: `Executed by ${authUser?.full_name || 'Store Staff'}`,
+        }),
+      });
+      if (res.ok) {
+        setRecFeedback({ type: 'success', text: 'Action marked as COMPLETED.' });
+        await loadStoreData(selectedStore.organization_id, selectedStore.id);
+      } else {
+        const err = await res.json();
+        setRecFeedback({ type: 'error', text: `Execution error: ${err.detail || 'Could not execute recommendation'}` });
+      }
+    } catch (e) {
+      setRecFeedback({ type: 'error', text: `Execution request failed: ${e.message}` });
+    }
+  };
+
+  const handleVerifyRec = async (rec) => {
+    if (!selectedStore) return;
+    setRecFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE}/decision-support/recommendations/${rec.recommendation_id}/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          organization_id: selectedStore.organization_id,
+          verifier_name: authUser?.full_name || 'Store Manager',
+          realized_benefit: Number(rec.estimated_benefit_value || 0),
+          outcome_notes: 'Verified post-execution outcome',
+        }),
+      });
+      if (res.ok) {
+        setRecFeedback({ type: 'success', text: 'Action outcome VERIFIED.' });
+        await loadStoreData(selectedStore.organization_id, selectedStore.id);
+      } else {
+        const err = await res.json();
+        setRecFeedback({ type: 'error', text: `Verification error: ${err.detail || 'Could not verify recommendation'}` });
+      }
+    } catch (e) {
+      setRecFeedback({ type: 'error', text: `Verification request failed: ${e.message}` });
     }
   };
 
@@ -686,6 +742,7 @@ export default function App() {
             selectedStore={selectedStore}
             cashierName={authUser.full_name}
             registerCode={`REG-${selectedStore?.store_code || '01'}-EXPRESS`}
+            onStoreUpdated={() => fetchStores(assignedStores)}
           />
         )}
 
@@ -818,19 +875,33 @@ export default function App() {
 
                 {/* SVG Demand & Inventory Runway Graphs */}
                 {(() => {
-                  const series = forecastData.daily_forecast.map(v => Math.round(Number(v || 0)));
+                  const seriesItems = forecastData.daily_forecast_series && forecastData.daily_forecast_series.length > 0
+                    ? forecastData.daily_forecast_series
+                    : (forecastData.daily_forecast || []).map((v, i) => {
+                        const d = new Date();
+                        d.setDate(d.getDate() + i);
+                        return {
+                          date: d.toISOString().slice(0, 10),
+                          day_label: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }),
+                          weekday: d.toLocaleDateString('en-US', { weekday: 'short' }),
+                          predicted_units: Math.round(Number(v || 0)),
+                        };
+                      });
+                  const series = seriesItems.map(item => Math.round(Number(item.predicted_units || 0)));
                   const n = series.length || 14;
                   const maxDemand = Math.max(...series, 1);
                   const avgBurn = Math.round(Number(forecastData.avg_daily_sales || 0));
-                  const W = 700, H = 220, padL = 44, padR = 20, padT = 24, padB = 34;
+                  const W = 740, H = 228, padL = 44, padR = 24, padT = 24, padB = 40;
                   const plotW = W - padL - padR;
                   const plotH = H - padT - padB;
                   const yTop = Math.ceil(maxDemand * 1.2) || 10;
 
-                  const pts = series.map((val, i) => {
+                  const pts = seriesItems.map((item, i) => {
+                    const val = Math.round(Number(item.predicted_units || 0));
                     const x = padL + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2);
                     const y = padT + plotH - (val / yTop) * plotH;
-                    return { x, y, val, isWeekend: (i % 7) === 5 || (i % 7) === 6, day: i + 1 };
+                    const isWeekend = item.weekday === 'Sat' || item.weekday === 'Sun';
+                    return { x, y, val, isWeekend, day: i + 1, date: item.date, dayLabel: item.day_label, weekday: item.weekday };
                   });
                   const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
                   const areaPath = pts.length
@@ -901,8 +972,8 @@ export default function App() {
                               <text x={p.x} y={p.y - 9} textAnchor="middle" fontSize="11" fontWeight="600" fill="#0f172a">
                                 {p.val}
                               </text>
-                              <text x={p.x} y={H - 10} textAnchor="middle" fontSize="11" fontWeight={p.isWeekend ? '700' : '400'} fill={p.isWeekend ? '#2563eb' : '#64748b'}>
-                                D{p.day}
+                              <text x={p.x} y={H - 12} textAnchor="middle" fontSize="9.5" fontWeight={p.isWeekend ? '700' : '400'} fill={p.isWeekend ? '#2563eb' : '#64748b'}>
+                                {p.dayLabel}
                               </text>
                             </g>
                           ))}
@@ -957,23 +1028,37 @@ export default function App() {
                   );
                 })()}
 
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                  <h4 style={{ fontSize: '0.95rem', margin: 0 }}>Day-by-Day ML Projected Sales Breakdown (Next 14 Days)</h4>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+                  <h4 style={{ fontSize: '0.95rem', margin: 0 }}>
+                    Day-by-Day ML Projected Sales Breakdown ({forecastData.forecast_start_date || 'Today'} → {forecastData.forecast_end_date || '+14 Days'})
+                  </h4>
                   <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                     Weekend peaks highlight Saturday/Sunday retail surges
                   </span>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '8px', marginBottom: '20px' }}>
-                  {forecastData.daily_forecast.map((val, idx) => {
-                    const roundedVal = Math.round(Number(val || 0));
-                    const isWeekend = (idx % 7) === 5 || (idx % 7) === 6;
+                  {(forecastData.daily_forecast_series && forecastData.daily_forecast_series.length > 0
+                    ? forecastData.daily_forecast_series
+                    : forecastData.daily_forecast.map((val, idx) => {
+                        const d = new Date();
+                        d.setDate(d.getDate() + idx);
+                        return {
+                          date: d.toISOString().slice(0, 10),
+                          day_label: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }),
+                          weekday: d.toLocaleDateString('en-US', { weekday: 'short' }),
+                          predicted_units: val,
+                        };
+                      })
+                  ).map((item, idx) => {
+                    const roundedVal = Math.round(Number(item.predicted_units || 0));
+                    const isWeekend = item.weekday === 'Sat' || item.weekday === 'Sun';
                     const maxVal = Math.max(...forecastData.daily_forecast.map(v => Math.round(Number(v || 0))), 1);
                     const pct = Math.min(100, Math.round((roundedVal / maxVal) * 100));
 
                     return (
                       <div
-                        key={idx}
+                        key={item.date || idx}
                         style={{
                           background: isWeekend ? 'rgba(59, 130, 246, 0.08)' : 'var(--bg-secondary)',
                           border: isWeekend ? '1px solid rgba(59, 130, 246, 0.3)' : '1px solid var(--border)',
@@ -983,8 +1068,11 @@ export default function App() {
                           position: 'relative'
                         }}
                       >
-                        <div style={{ fontSize: '0.7rem', color: isWeekend ? 'var(--accent)' : 'var(--text-muted)', fontWeight: isWeekend ? 600 : 400 }}>
-                          Day {idx + 1} {isWeekend ? '⭐' : ''}
+                        <div style={{ fontSize: '0.72rem', color: isWeekend ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 600 }}>
+                          {item.day_label} • {item.weekday} {isWeekend ? '⭐' : ''}
+                        </div>
+                        <div style={{ fontSize: '0.64rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                          {item.date}
                         </div>
                         <div style={{ fontSize: '1.15rem', fontWeight: 700, color: 'var(--text-main)', margin: '4px 0' }}>
                           {roundedVal}
@@ -1440,23 +1528,56 @@ export default function App() {
             )}
 
             <div className="card">
-              <div className="card-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="card-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                 <span>Decision-Support Recommendations (Human-in-the-Loop)</span>
-                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                  Explainable suggestions • Human approval required
-                </span>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {['ALL', 'PENDING', 'APPROVED', 'IN_PROGRESS', 'COMPLETED', 'VERIFIED', 'REJECTED'].map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setRecFilter(st)}
+                      className={`btn ${recFilter === st ? 'btn-primary' : ''}`}
+                      style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+                    >
+                      {st.replace('_', ' ')}
+                    </button>
+                  ))}
+                </div>
               </div>
+              {recFeedback && (
+                <div style={{
+                  padding: '8px 12px',
+                  borderRadius: '6px',
+                  marginBottom: '12px',
+                  fontSize: '0.84rem',
+                  background: recFeedback.type === 'error' ? 'rgba(220, 38, 38, 0.12)' : 'rgba(16, 185, 129, 0.12)',
+                  color: recFeedback.type === 'error' ? '#ef4444' : '#10b981',
+                  border: `1px solid ${recFeedback.type === 'error' ? 'rgba(220, 38, 38, 0.35)' : 'rgba(16, 185, 129, 0.35)'}`,
+                }}>
+                  {recFeedback.text}
+                </div>
+              )}
               <div style={{ padding: '8px 12px', background: 'var(--bg-secondary)', borderLeft: '3px solid var(--accent)', fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '14px', borderRadius: '4px' }}>
                 🛡️ <strong>Operational Safeguard:</strong> Recommendations are explainable decision aids synthesized from physical discrepancy audits, ML forecasts, and FEFO expiry risk. No price changes or inventory orders execute without authorized human sign-off.
               </div>
-              {recommendations.length > 0 ? (
+              {(() => {
+                const visibleRecs = recFilter === 'ALL'
+                  ? recommendations
+                  : recommendations.filter((item) => (item.status || 'PENDING') === recFilter);
+                return visibleRecs.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  {recommendations.map(r => (
+                  {visibleRecs.map(r => {
+                    const recStatus = r.status || 'PENDING';
+                    const isPending = recStatus === 'PENDING' || recStatus === 'PENDING_REVIEW';
+                    return (
                     <div key={r.recommendation_id} style={{ padding: '16px', background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: '8px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <span className={`badge badge-${r.priority.toLowerCase()}`}>{r.priority}</span>
                           <strong style={{ color: 'var(--accent)' }}>{r.action_type}</strong>
+                          <span className={`badge ${recStatus === 'VERIFIED' || recStatus === 'COMPLETED' ? 'badge-safe' : recStatus === 'REJECTED' ? 'badge-critical' : 'badge-watch'}`}>
+                            {recStatus}
+                          </span>
                           {r.detail?.recommended_markdown_pct ? (
                             <span className="badge" style={{ background: '#f59e0b', color: '#fff' }}>
                               {r.detail.recommended_markdown_pct}% Markdown Review
@@ -1474,11 +1595,17 @@ export default function App() {
                         </div>
                       )}
 
-                      <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)', marginBottom: '10px', lineHeight: 1.4 }}>
+                      <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)', marginBottom: '8px', lineHeight: 1.4 }}>
                         {r.reason}
                       </p>
 
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
+                      {r.resolution_notes && (
+                        <div style={{ fontSize: '0.78rem', color: 'var(--accent)', marginBottom: '8px' }}>
+                          📝 {r.resolution_notes}
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '8px', borderTop: '1px solid var(--border)', flexWrap: 'wrap', gap: '8px' }}>
                         <div style={{ display: 'flex', gap: '16px', fontSize: '0.8rem' }}>
                           {r.sku && <span>Target SKU: <code>{r.sku}</code></span>}
                           {Number(r.predicted_opportunity_value) > 0 && (
@@ -1489,30 +1616,54 @@ export default function App() {
                           )}
                         </div>
                         <div style={{ display: 'flex', gap: '8px' }}>
-                          <button 
-                            className="btn btn-primary" 
-                            style={{ padding: '5px 12px', fontSize: '0.78rem' }}
-                            onClick={() => handleApproveRec(r.recommendation_id)}
-                          >
-                            Approve Action
-                          </button>
-                          <button 
-                            className="btn" 
-                            style={{ padding: '5px 10px', fontSize: '0.78rem', background: 'transparent', color: 'var(--text-main)', border: '1px solid var(--border)' }}
-                            onClick={() => handleRejectRec(r.recommendation_id)}
-                          >
-                            Dismiss
-                          </button>
+                          {isPending && hasAnyPerm(['recommendations:approve']) && (
+                            <>
+                              <button
+                                className="btn btn-primary"
+                                style={{ padding: '5px 12px', fontSize: '0.78rem' }}
+                                onClick={() => handleApproveRec(r.recommendation_id)}
+                              >
+                                Approve Action
+                              </button>
+                              <button
+                                className="btn"
+                                style={{ padding: '5px 10px', fontSize: '0.78rem', background: 'transparent', color: 'var(--text-main)', border: '1px solid var(--border)' }}
+                                onClick={() => handleRejectRec(r.recommendation_id)}
+                              >
+                                Dismiss
+                              </button>
+                            </>
+                          )}
+                          {(recStatus === 'APPROVED' || recStatus === 'IN_PROGRESS') && hasAnyPerm(['recommendations:execute', 'recommendations:approve']) && (
+                            <button
+                              className="btn btn-primary"
+                              style={{ padding: '5px 12px', fontSize: '0.78rem' }}
+                              onClick={() => handleExecuteRec(r.recommendation_id)}
+                            >
+                              Mark Executed / Complete
+                            </button>
+                          )}
+                          {recStatus === 'COMPLETED' && hasAnyPerm(['recommendations:verify', 'recommendations:approve']) && (
+                            <button
+                              className="btn btn-primary"
+                              style={{ padding: '5px 12px', fontSize: '0.78rem' }}
+                              onClick={() => handleVerifyRec(r)}
+                            >
+                              Verify Outcome
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               ) : (
                 <p style={{ color: 'var(--text-muted)', padding: '16px 0' }}>
-                  No interventions required. All inventory indicators are healthy.
+                  No recommendations matching filter <strong>{recFilter}</strong>.
                 </p>
-              )}
+              );
+              })()}
             </div>
           </div>
         )}
@@ -1523,6 +1674,8 @@ export default function App() {
             apiBase={API_BASE}
             organizationId={selectedStore?.organization_id || authUser.organization_id}
             selectedStore={selectedStore}
+            onSelectStore={(st) => setSelectedStore(st)}
+            onStoresChanged={() => fetchStores(assignedStores)}
             currentUserRole={authUser.role}
             authUser={authUser}
             permissions={permissions}

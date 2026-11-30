@@ -45,27 +45,23 @@ def persist_recommendations(
 
     org_ids = list({r.org_id for r in recs})
     existing_records = db.execute(
-        select(ActionRecommendationRecord).where(
-            ActionRecommendationRecord.organization_id.in_(org_ids),
-            ActionRecommendationRecord.status.in_([
-                RecommendationStatus.PENDING,
-                RecommendationStatus.APPROVED,
-                RecommendationStatus.IN_PROGRESS,
-            ]),
-        )
+        select(ActionRecommendationRecord)
+        .where(ActionRecommendationRecord.organization_id.in_(org_ids))
+        .order_by(ActionRecommendationRecord.created_at.desc())
     ).scalars().all()
 
-    existing_map = {
-        (rec.organization_id, rec.store_id, rec.product_id, rec.action_type): rec
-        for rec in existing_records
-    }
+    existing_map = {}
+    for rec in existing_records:
+        key = (rec.organization_id, rec.store_id, rec.product_id, rec.action_type)
+        if key not in existing_map:
+            existing_map[key] = rec
 
     persisted = []
     for r in recs:
         existing = existing_map.get((r.org_id, r.store_id, r.product_id, r.action_type.value))
 
         if existing:
-            # Update estimated values and reason if pending
+            # Update estimated values and reason only if still pending
             if existing.status == RecommendationStatus.PENDING:
                 existing.priority = r.priority.value
                 existing.reason = r.reason
@@ -74,6 +70,11 @@ def persist_recommendations(
                 existing.estimated_benefit_value = r.estimated_benefit_value
             r.recommendation_id = str(existing.id)
             r.status = existing.status.value
+            setattr(r, "assigned_to", existing.assigned_to)
+            setattr(r, "resolution_notes", existing.resolution_notes)
+            setattr(r, "completed_at", existing.completed_at.isoformat() if existing.completed_at else None)
+            setattr(r, "verified_at", existing.verified_at.isoformat() if existing.verified_at else None)
+            setattr(r, "verified_by", existing.verified_by)
             persisted.append(existing)
         else:
             record_id = uuid.UUID(r.recommendation_id) if isinstance(r.recommendation_id, str) and len(r.recommendation_id) == 36 else uuid.uuid4()

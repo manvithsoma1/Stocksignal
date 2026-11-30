@@ -83,7 +83,9 @@ def get_stores(
             "organization_id": s.organization_id,
             "store_code": s.store_code,
             "name": s.name,
+            "timezone": s.timezone,
             "status": s.status,
+            "payment_qr_data_url": s.payment_qr_data_url,
         }
         for s in stores
     ]
@@ -562,11 +564,6 @@ def get_action_recommendations(
     recs = _build_store_recommendations(db, organization_id, store_id, sp_list)
 
     filtered = recommendations.filter_recommendations(recs, min_priority=min_priority)
-    try:
-        outcome_tracking.persist_recommendations(db, filtered)
-    except Exception:
-        # Never break retrieval if background persistence has a transient issue
-        db.rollback()
 
     # Serialize dataclass objects so FastAPI can JSON-encode them
     return [
@@ -587,6 +584,11 @@ def get_action_recommendations(
             "requires_approval": r.requires_approval,
             "approval_role": r.approval_role,
             "status": r.status,
+            "assigned_to": getattr(r, "assigned_to", None),
+            "resolution_notes": getattr(r, "resolution_notes", None),
+            "completed_at": getattr(r, "completed_at", None),
+            "verified_at": getattr(r, "verified_at", None),
+            "verified_by": getattr(r, "verified_by", None),
             "generated_at": r.generated_at.isoformat(),
             "perishable_tier": r.perishable_tier.value if r.perishable_tier else None,
             "stock_vs_reorder": r.stock_vs_reorder,

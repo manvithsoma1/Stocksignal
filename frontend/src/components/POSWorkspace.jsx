@@ -37,7 +37,8 @@ export default function POSWorkspace({
   organizationId, 
   selectedStore, 
   cashierName = "Operator (Cashier 01)", 
-  registerCode = "REG-01-EXPRESS" 
+  registerCode = "REG-01-EXPRESS",
+  onStoreUpdated = () => {},
 }) {
   const [cart, setCart] = useState([]);
   const [lastScannedItem, setLastScannedItem] = useState(null);
@@ -66,6 +67,45 @@ export default function POSWorkspace({
   // Recent Store Invoices State
   const [recentInvoices, setRecentInvoices] = useState([]);
   const [invoicesLoading, setInvoicesLoading] = useState(false);
+
+  // Custom UPI QR Upload State
+  const [localQrPreview, setLocalQrPreview] = useState(null);
+  const [qrUploading, setQrUploading] = useState(false);
+
+  const activeUpiQr = localQrPreview || selectedStore?.payment_qr_data_url || null;
+
+  const handleUploadStoreQr = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1500000) {
+      setErrorMessage('QR image must be under 1.5 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || '');
+      setLocalQrPreview(dataUrl);
+      if (selectedStore && organizationId) {
+        try {
+          setQrUploading(true);
+          const res = await fetch(`${apiBase}/auth/stores/${selectedStore.id}?organization_id=${organizationId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payment_qr_data_url: dataUrl }),
+          });
+          if (res.ok) {
+            setSuccessMessage('Custom store UPI QR saved for checkout.');
+            onStoreUpdated();
+          }
+        } catch (_) {
+          // Keep local preview for current session if user is a Cashier without stores:manage permission
+        } finally {
+          setQrUploading(false);
+        }
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   // Fetch recent sales invoices
   const loadRecentInvoices = useCallback(async () => {
@@ -726,6 +766,37 @@ export default function POSWorkspace({
                   <span style={{ fontSize: '1.2rem', fontWeight: 700, color: (parseFloat(amountPaid) || 0) >= grandTotal ? '#10b981' : '#f87171' }}>
                     ₹{Math.max(0, (parseFloat(amountPaid) || 0) - grandTotal).toFixed(2)}
                   </span>
+                </div>
+              </div>
+            )}
+
+            {/* Custom UPI QR Display & Upload */}
+            {paymentMethod === 'UPI' && (
+              <div style={{ marginBottom: '18px', padding: '14px', background: 'var(--bg-secondary)', borderRadius: '8px', border: '1px solid var(--border)', textAlign: 'center' }}>
+                <div style={{ fontSize: '0.88rem', fontWeight: 700, marginBottom: '6px' }}>
+                  Scan Store UPI QR — Payable: <span style={{ color: 'var(--accent)' }}>₹{grandTotal.toFixed(2)}</span>
+                </div>
+                {activeUpiQr ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px', marginTop: '8px' }}>
+                    <img
+                      src={activeUpiQr}
+                      alt="Store UPI Payment QR"
+                      style={{ width: '190px', height: '190px', objectFit: 'contain', background: '#ffffff', padding: '8px', borderRadius: '8px', border: '1px solid var(--border)' }}
+                    />
+                    <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                      {selectedStore?.name} ({selectedStore?.store_code})
+                    </span>
+                  </div>
+                ) : (
+                  <div style={{ padding: '14px', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                    No custom UPI QR uploaded for this store yet. Upload one below or in Governance → Stores.
+                  </div>
+                )}
+                <div style={{ marginTop: '10px' }}>
+                  <label className="btn btn-secondary" style={{ fontSize: '0.76rem', padding: '5px 10px', cursor: 'pointer', display: 'inline-block' }}>
+                    {qrUploading ? 'Uploading QR...' : activeUpiQr ? 'Change Custom UPI QR' : 'Upload Custom UPI QR'}
+                    <input type="file" accept="image/*" onChange={handleUploadStoreQr} style={{ display: 'none' }} />
+                  </label>
                 </div>
               </div>
             )}

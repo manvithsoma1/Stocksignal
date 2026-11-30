@@ -165,13 +165,14 @@ def forecast_sku_demand(
     # 5. Recursive Multi-step Forecast using LightGBM (or Seasonal Naive fallback)
     booster = get_booster()
     daily_predictions = []
-    
+    daily_forecast_series = []
+
     # Work on a copy of history that grows with each prediction step
     sim_history = list(history_series)
-    today_dt = datetime.now(timezone.utc)
+    start_date = date.today()
 
-    for step in range(1, horizon_days + 1):
-        target_date = today_dt + timedelta(days=step)
+    for step in range(horizon_days):
+        target_date = start_date + timedelta(days=step)
         target_wday = (target_date.weekday() % 7) + 1  # 1-7 M5 format
         target_month = target_date.month
         target_year = target_date.year
@@ -213,6 +214,12 @@ def forecast_sku_demand(
 
         pred_rounded = int(round(pred_val))
         daily_predictions.append(pred_rounded)
+        daily_forecast_series.append({
+            "date": target_date.isoformat(),
+            "day_label": target_date.strftime("%d %b"),
+            "weekday": target_date.strftime("%a"),
+            "predicted_units": pred_rounded,
+        })
         sim_history.append(pred_val)
 
     projected_demand = int(sum(daily_predictions))
@@ -250,6 +257,9 @@ def forecast_sku_demand(
         "days_of_supply": days_of_supply,
         "stockout_risk": stockout_risk,
         "daily_forecast": daily_predictions,
+        "daily_forecast_series": daily_forecast_series,
+        "forecast_start_date": start_date.isoformat(),
+        "forecast_end_date": (start_date + timedelta(days=max(0, horizon_days - 1))).isoformat(),
         "data_source": data_source_label,
         "historical_days_recorded": len(daily_rows),
         "model_used": model_label,

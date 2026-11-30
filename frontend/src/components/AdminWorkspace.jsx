@@ -42,6 +42,7 @@ export default function AdminWorkspace({
   organizationId,
   selectedStore,
   onSelectStore = () => {},
+  onStoresChanged = () => {},
   currentUserRole = 'RETAILER_ADMIN',
   onNavigateTab = () => {}
 }) {
@@ -72,6 +73,9 @@ export default function AdminWorkspace({
   const [editStoreName, setEditStoreName] = useState('');
   const [editStoreCode, setEditStoreCode] = useState('');
   const [editStoreStatus, setEditStoreStatus] = useState('ACTIVE');
+  const [editStoreTimezone, setEditStoreTimezone] = useState('Asia/Kolkata');
+  const [editStoreQrDataUrl, setEditStoreQrDataUrl] = useState('');
+  const [storeModalError, setStoreModalError] = useState(null);
 
   const [isAddUserModalOpen, setIsAddUserModalOpen] = useState(false);
   const [newEmail, setNewEmail] = useState('');
@@ -223,17 +227,21 @@ export default function AdminWorkspace({
   // Handle Update Store
   const handleUpdateStore = async (e) => {
     e.preventDefault();
-    if (!editingStore || !organizationId) return;
+    const targetOrgId = organizationId || editingStore?.organization_id;
+    if (!editingStore || !targetOrgId) return;
     try {
       setLoading(true);
       setStatusMessage(null);
-      const res = await fetch(`${apiBase}/auth/stores/${editingStore.id}?organization_id=${organizationId}`, {
+      setStoreModalError(null);
+      const res = await fetch(`${apiBase}/auth/stores/${editingStore.id}?organization_id=${targetOrgId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: editStoreName.trim(),
           store_code: editStoreCode.trim().toUpperCase(),
           status: editStoreStatus,
+          timezone: editStoreTimezone.trim() || 'Asia/Kolkata',
+          payment_qr_data_url: editStoreQrDataUrl || '',
         }),
       });
 
@@ -248,7 +256,9 @@ export default function AdminWorkspace({
       await loadStores();
       await loadOverview();
       await loadAuditLogs();
+      onStoresChanged();
     } catch (err) {
+      setStoreModalError(err.message);
       setStatusMessage({ type: 'error', text: `Store update failed: ${err.message}` });
     } finally {
       setLoading(false);
@@ -900,6 +910,9 @@ export default function AdminWorkspace({
                                 setEditStoreName(s.name);
                                 setEditStoreCode(s.store_code);
                                 setEditStoreStatus(s.status);
+                                setEditStoreTimezone(s.timezone || 'Asia/Kolkata');
+                                setEditStoreQrDataUrl(s.payment_qr_data_url || '');
+                                setStoreModalError(null);
                               }}
                               style={{ fontSize: '0.75rem', padding: '4px 8px', background: 'var(--bg-secondary)', color: 'var(--text-main)', border: '1px solid var(--border)' }}
                             >
@@ -1296,11 +1309,16 @@ export default function AdminWorkspace({
       {/* -------------------- MODAL: EDIT STORE -------------------- */}
       {editingStore && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px' }}>
-          <div className="card" style={{ maxWidth: '440px', width: '100%', padding: '24px' }}>
+          <div className="card" style={{ maxWidth: '480px', width: '100%', padding: '24px', maxHeight: '90vh', overflowY: 'auto' }}>
             <h3 style={{ fontSize: '1.2rem', fontWeight: 700, margin: '0 0 16px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Edit2 size={20} color="var(--accent)" />
               Edit Store Branch: {editingStore.store_code}
             </h3>
+            {storeModalError && (
+              <div style={{ padding: '10px 12px', borderRadius: '6px', background: 'rgba(220, 38, 38, 0.12)', border: '1px solid rgba(220, 38, 38, 0.35)', color: '#ef4444', fontSize: '0.82rem', marginBottom: '12px' }}>
+                {storeModalError}
+              </div>
+            )}
             <form onSubmit={handleUpdateStore} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>Store Code</label>
@@ -1325,6 +1343,17 @@ export default function AdminWorkspace({
               </div>
 
               <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>Timezone</label>
+                <input
+                  type="text"
+                  value={editStoreTimezone}
+                  onChange={(e) => setEditStoreTimezone(e.target.value)}
+                  placeholder="Asia/Kolkata"
+                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                />
+              </div>
+
+              <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>Operating Status</label>
                 <select
                   value={editStoreStatus}
@@ -1336,9 +1365,47 @@ export default function AdminWorkspace({
                 </select>
               </div>
 
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>
+                  Custom Store UPI Payment QR (Displayed at POS Checkout)
+                </label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    if (file.size > 1500000) {
+                      setStoreModalError('QR image must be under 1.5 MB.');
+                      return;
+                    }
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      setStoreModalError(null);
+                      setEditStoreQrDataUrl(String(reader.result || ''));
+                    };
+                    reader.readAsDataURL(file);
+                  }}
+                  style={{ width: '100%', fontSize: '0.8rem' }}
+                />
+                {editStoreQrDataUrl && (
+                  <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '12px', padding: '10px', background: 'var(--bg-secondary)', borderRadius: '8px', border: '1px solid var(--border)' }}>
+                    <img src={editStoreQrDataUrl} alt="Store UPI QR" style={{ width: '84px', height: '84px', objectFit: 'contain', background: '#fff', borderRadius: '6px', padding: '4px' }} />
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setEditStoreQrDataUrl('')}
+                      style={{ fontSize: '0.75rem', padding: '4px 10px', color: '#ef4444' }}
+                    >
+                      Remove QR
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '20px' }}>
                 <button type="button" className="btn" onClick={() => setEditingStore(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary" disabled={loading}>Save Changes</button>
+                <button type="submit" className="btn btn-primary" disabled={loading}>{loading ? 'Saving...' : 'Save Changes'}</button>
               </div>
             </form>
           </div>
