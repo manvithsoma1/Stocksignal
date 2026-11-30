@@ -9,7 +9,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.deps import enforce_org_scope, enforce_store_scope, require_permission, resolve_actor
 from app.db.session import get_db
+from app.models.core import User
 from app.schemas.returns import (
     InvoiceReturnLookupResponse,
     ProcessReturnRequest,
@@ -40,18 +42,26 @@ def _unwrap(val, default_val=None):
 def lookup_invoice(
     invoice_identifier: str,
     organization_id: uuid.UUID = Query(..., description="Organization scope"),
+    current_user: User = Depends(require_permission("returns:process")),
     db: Session = Depends(get_db),
 ):
     """
     Lookup invoice details and remaining returnable quantity per line item.
     Supports barcode lookup or typing invoice number / UUID.
     """
+    actor = resolve_actor(current_user)
+    scoped_org = enforce_org_scope(actor, organization_id)
     try:
-        return returns_service.lookup_invoice_for_return(
+        res = returns_service.lookup_invoice_for_return(
             db=db,
-            org_id=organization_id,
+            org_id=scoped_org,
             invoice_identifier=invoice_identifier,
         )
+        if actor:
+            enforce_store_scope(db, actor, res.store_id)
+        return res
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except Exception as e:
@@ -61,6 +71,7 @@ def lookup_invoice(
 @router.post("/", response_model=ReturnOrderResponse, status_code=status.HTTP_201_CREATED)
 def process_return(
     payload: ProcessReturnRequest,
+    current_user: User = Depends(require_permission("returns:process")),
     db: Session = Depends(get_db),
 ):
     """
@@ -71,6 +82,11 @@ def process_return(
       * SELLABLE items -> MovementType.RETURN_SELLABLE -> BucketType.SELLABLE
       * DAMAGED_UNSELLABLE items -> MovementType.RETURN_UNSELLABLE -> BucketType.QUARANTINED
     """
+    actor = resolve_actor(current_user)
+    scoped_org = enforce_org_scope(actor, payload.organization_id)
+    scoped_store = enforce_store_scope(db, actor, payload.store_id)
+    if actor:
+        payload = payload.model_copy(update={"organization_id": scoped_org, "store_id": scoped_store, "processed_by": actor.full_name})
     try:
         return returns_service.process_return(db=db, payload=payload)
     except ValueError as e:
@@ -85,18 +101,26 @@ def list_returns(
     store_id: Optional[uuid.UUID] = Query(None, description="Filter by store"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    current_user: User = Depends(require_permission("returns:process")),
     db: Session = Depends(get_db),
 ):
     """
     List sales return orders for an organization.
     """
+    actor = resolve_actor(current_user)
+    scoped_org = enforce_org_scope(actor, organization_id)
     store_id_val = _unwrap(store_id)
+    if actor:
+        if store_id_val:
+            enforce_store_scope(db, actor, store_id_val)
+        elif actor.role.upper() not in {"SUPER_ADMIN", "RETAILER_ADMIN"}:
+            store_id_val = actor.store_id
     limit_val = int(_unwrap(limit, 50))
     offset_val = int(_unwrap(offset, 0))
 
     items = returns_service.list_returns(
         db=db,
-        org_id=organization_id,
+        org_id=scoped_org,
         store_id=store_id_val,
         limit=limit_val,
         offset=offset_val,
@@ -113,17 +137,25 @@ def list_returns(
 def get_return(
     return_id: uuid.UUID,
     organization_id: uuid.UUID = Query(..., description="Organization scope"),
+    current_user: User = Depends(require_permission("returns:process")),
     db: Session = Depends(get_db),
 ):
     """
     Get full details of a return order and its line items.
     """
+    actor = resolve_actor(current_user)
+    scoped_org = enforce_org_scope(actor, organization_id)
     try:
-        return returns_service.get_return_by_id(
+        ret = returns_service.get_return_by_id(
             db=db,
-            org_id=organization_id,
+            org_id=scoped_org,
             return_id=return_id,
         )
+        if actor:
+            enforce_store_scope(db, actor, ret.store_id)
+        return ret
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except Exception as e:

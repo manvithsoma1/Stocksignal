@@ -9,11 +9,16 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
+from app.api.deps import require_permission
 from app.db.session import get_db
 from app.models.uploads import DataUploadBatch, DatasetCategory, UploadStatus
 from app.services import ingestion
 
-router = APIRouter(prefix="/api/v1/data", tags=["Data Ingestion & Management"])
+router = APIRouter(
+    prefix="/api/v1/data",
+    tags=["Data Ingestion & Management"],
+    dependencies=[Depends(require_permission("uploads:manage"))],
+)
 
 
 @router.post("/upload", status_code=status.HTTP_201_CREATED)

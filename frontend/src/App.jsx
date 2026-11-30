@@ -19,7 +19,9 @@ import {
   Truck,
   PackageCheck,
   Shield,
-  UserCheck
+  UserCheck,
+  LogOut,
+  User
 } from 'lucide-react';
 import ProductCatalog from './components/ProductCatalog';
 import POSWorkspace from './components/POSWorkspace';
@@ -29,14 +31,71 @@ import GRNWorkspace from './components/GRNWorkspace';
 import UnifiedLedgerWorkspace from './components/UnifiedLedgerWorkspace';
 import StockCountWorkspace from './components/StockCountWorkspace';
 import AdminWorkspace from './components/AdminWorkspace';
+import LoginScreen from './components/LoginScreen';
+import AccessDenied from './components/AccessDenied';
+import ProfileSettings from './components/ProfileSettings';
+import {
+  clearStoredToken,
+  getStoredToken,
+  installAuthFetchInterceptor,
+  setStoredToken,
+} from './utils/authSession';
 
 const RAW_API_BASE = (import.meta.env.VITE_API_BASE || 'http://localhost:8000/api/v1').replace(/\/+$/, '');
 const API_BASE = RAW_API_BASE.endsWith('/api/v1') ? RAW_API_BASE : `${RAW_API_BASE}/api/v1`;
 
+const NAV_GROUPS = [
+  {
+    title: 'Store Operations',
+    items: [
+      { id: 'pos', label: 'POS Billing & Checkout', icon: ShoppingCart, perms: ['pos:access'] },
+      { id: 'returns', label: 'Returns & Refunds', icon: RotateCcw, perms: ['returns:process'] },
+      { id: 'products', label: 'Product Master & Barcodes', icon: Package, perms: ['products:view', 'products:manage'] },
+      { id: 'procurement', label: 'Suppliers & Purchase Orders', icon: Truck, perms: ['procurement:view', 'procurement:manage'] },
+      { id: 'grn', label: 'Goods Receiving (GRN)', icon: PackageCheck, perms: ['grn:view', 'grn:manage'] },
+    ],
+  },
+  {
+    title: 'Inventory & Ledger',
+    items: [
+      { id: 'ledger', label: 'Unified Double-Entry Ledger', icon: Boxes, perms: ['ledger:view'] },
+      { id: 'reconciliation', label: 'Physical Stock Audit & Count', icon: ShieldCheck, perms: ['stock_counts:view', 'stock_counts:manage'] },
+    ],
+  },
+  {
+    title: 'AI & Decision Support',
+    items: [
+      { id: 'dashboard', label: 'Overview & Live Health', icon: TrendingUp, perms: ['stores:view', 'org:view', 'platform:view'] },
+      { id: 'forecasting', label: 'Demand Forecast (ML)', icon: LineChart, perms: ['forecasting:view'] },
+      { id: 'perishables', label: 'Perishable Expiry (FEFO)', icon: Clock, perms: ['perishables:view'] },
+      { id: 'recommendations', label: 'Action Recommendations', icon: AlertTriangle, perms: ['recommendations:view', 'recommendations:view_own'] },
+      { id: 'uploads', label: 'Data Ingestion', icon: UploadCloud, perms: ['uploads:manage'] },
+    ],
+  },
+  {
+    title: 'Administration',
+    items: [
+      { id: 'admin', label: 'Governance, RBAC & SaaS', icon: Shield, perms: ['platform:view', 'org:view', 'users:view', 'users:manage', 'users:manage_store', 'stores:manage', 'subscription:view', 'audit:view'] },
+      { id: 'profile', label: 'Profile & Security', icon: User, perms: ['profile:view', 'pos:access'] },
+    ],
+  },
+];
+
+const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+
+function getTabFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  return params.get('tab') || null;
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState('pos');
-  const [currentUserRole, setCurrentUserRole] = useState('STORE_MANAGER');
-  const [currentUserName, setCurrentUserName] = useState('Priya Sharma');
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState(null);
+  const [permissions, setPermissions] = useState([]);
+  const [organizationName, setOrganizationName] = useState('');
+  const [assignedStores, setAssignedStores] = useState([]);
+
+  const [activeTab, setActiveTabState] = useState(() => getTabFromUrl() || 'pos');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -65,21 +124,111 @@ export default function App() {
   const [uploadResult, setUploadResult] = useState(null);
   const [uploadBatches, setUploadBatches] = useState([]);
 
-  // Fetch initial stores
+  const hasAnyPerm = (reqPerms = []) => {
+    if (!reqPerms || reqPerms.length === 0) return true;
+    return reqPerms.some((p) => permissions.includes(p));
+  };
+
+  const setActiveTab = (tabId) => {
+    setActiveTabState(tabId);
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', tabId);
+    window.history.pushState({}, '', url.toString());
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch(`${API_BASE}/auth/logout`, { method: 'POST' });
+    } catch (_) {
+      // ignore network errors on logout
+    }
+    clearStoredToken();
+    setAuthUser(null);
+    setPermissions([]);
+    setStores([]);
+    setSelectedStore(null);
+    setAssignedStores([]);
+  };
+
+  const getDefaultTabForRole = (role, perms) => {
+    const can = (list) => list.some((p) => perms.includes(p));
+    if (role === 'SUPER_ADMIN' || role === 'RETAILER_ADMIN') return 'admin';
+    if (role === 'STORE_MANAGER' && can(['stores:view'])) return 'dashboard';
+    if (can(['pos:access'])) return 'pos';
+    const firstAllowed = ALL_NAV_ITEMS.find((i) => can(i.perms));
+    return firstAllowed ? firstAllowed.id : 'profile';
+  };
+
+  const hydrateSession = async (isInitialLogin = false) => {
+    const token = getStoredToken();
+    if (!token) {
+      setAuthReady(true);
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/auth/me`);
+      if (!res.ok) {
+        clearStoredToken();
+        setAuthUser(null);
+        setPermissions([]);
+        setAuthReady(true);
+        return;
+      }
+      const data = await res.json();
+      const perms = data.permissions || data.user?.permissions || [];
+      setAuthUser(data.user);
+      setPermissions(perms);
+      setOrganizationName(data.organization_name || '');
+      setAssignedStores(data.assigned_stores || []);
+
+      const urlTab = getTabFromUrl();
+      if (isInitialLogin || !urlTab) {
+        setActiveTab(getDefaultTabForRole(data.user.role, perms));
+      }
+      await fetchStores(data.assigned_stores);
+    } catch (err) {
+      console.warn('Session hydration failed:', err);
+    } finally {
+      setAuthReady(true);
+    }
+  };
+
   useEffect(() => {
-    fetchStores();
+    installAuthFetchInterceptor(API_BASE, () => {
+      setAuthUser(null);
+      setPermissions([]);
+      setStores([]);
+      setSelectedStore(null);
+    });
+    hydrateSession(false);
+
+    const onPopState = () => {
+      const t = getTabFromUrl();
+      if (t) setActiveTabState(t);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  const handleLoginSuccess = async (loginData) => {
+    setStoredToken(loginData.access_token);
+    await hydrateSession(true);
+  };
 
   // Fetch store data on selection change
   useEffect(() => {
-    if (selectedStore) {
-      loadStoreData(selectedStore.organization_id, selectedStore.id);
-      fetchUploadBatches(selectedStore.organization_id);
-      fetchStoreProducts(selectedStore.organization_id, selectedStore.id);
+    if (authUser && selectedStore && permissions.length > 0) {
+      loadStoreData(selectedStore.organization_id, selectedStore.id, permissions);
+      if (permissions.includes('uploads:manage')) {
+        fetchUploadBatches(selectedStore.organization_id);
+      }
+      if (permissions.includes('forecasting:view')) {
+        fetchStoreProducts(selectedStore.organization_id, selectedStore.id);
+      }
     }
-  }, [selectedStore]);
+  }, [selectedStore, authUser, permissions]);
 
-  const fetchStores = async () => {
+  const fetchStores = async (fallbackStores = null) => {
     try {
       setLoading(true);
       setError(null);
@@ -88,7 +237,10 @@ export default function App() {
       const data = await res.json();
       setStores(data);
       if (data.length > 0) {
-        setSelectedStore(data[0]);
+        setSelectedStore((prev) => (prev && data.some((s) => s.id === prev.id) ? prev : data[0]));
+      } else if (fallbackStores && fallbackStores.length > 0) {
+        setStores(fallbackStores);
+        setSelectedStore(fallbackStores[0]);
       }
     } catch (err) {
       console.warn("Could not load live stores:", err);
@@ -129,44 +281,55 @@ export default function App() {
     }
   };
 
-  const loadStoreData = async (orgId, storeId) => {
+  const loadStoreData = async (orgId, storeId, activePerms = permissions) => {
+    const can = (list) => list.some((p) => activePerms.includes(p));
     try {
       setLoading(true);
       setError(null);
 
       // 1. Fetch Overview KPIs
-      const overviewRes = await fetch(`${API_BASE}/decision-support/overview?organization_id=${orgId}&store_id=${storeId}`);
-      if (overviewRes.ok) {
-        const overviewData = await overviewRes.json();
-        setOverview(overviewData);
+      if (can(['stores:view', 'recommendations:view', 'pos:access'])) {
+        const overviewRes = await fetch(`${API_BASE}/decision-support/overview?organization_id=${orgId}&store_id=${storeId}`);
+        if (overviewRes.ok) {
+          const overviewData = await overviewRes.json();
+          setOverview(overviewData);
+        }
       }
 
       // 2. Fetch Urgent Perishable Batches
-      const perishRes = await fetch(`${API_BASE}/decision-support/perishable/urgent?organization_id=${orgId}&store_id=${storeId}&min_tier=WATCH`);
-      if (perishRes.ok) {
-        const perishData = await perishRes.json();
-        setUrgentBatches(perishData);
+      if (can(['perishables:view', 'recommendations:view'])) {
+        const perishRes = await fetch(`${API_BASE}/decision-support/perishable/urgent?organization_id=${orgId}&store_id=${storeId}&min_tier=WATCH`);
+        if (perishRes.ok) {
+          const perishData = await perishRes.json();
+          setUrgentBatches(perishData);
+        }
       }
 
       // 3. Fetch Recommendations
-      const recsRes = await fetch(`${API_BASE}/decision-support/recommendations?organization_id=${orgId}&store_id=${storeId}`);
-      if (recsRes.ok) {
-        const recsData = await recsRes.json();
-        setRecommendations(recsData);
+      if (can(['recommendations:view', 'recommendations:view_own'])) {
+        const recsRes = await fetch(`${API_BASE}/decision-support/recommendations?organization_id=${orgId}&store_id=${storeId}`);
+        if (recsRes.ok) {
+          const recsData = await recsRes.json();
+          setRecommendations(recsData);
+        }
       }
 
       // 4. Fetch Ledger History
-      const histRes = await fetch(`${API_BASE}/inventory/history?organization_id=${orgId}&store_id=${storeId}&limit=15`);
-      if (histRes.ok) {
-        const histData = await histRes.json();
-        setRecentMovements(histData);
+      if (can(['ledger:view'])) {
+        const histRes = await fetch(`${API_BASE}/inventory/history?organization_id=${orgId}&store_id=${storeId}&limit=15`);
+        if (histRes.ok) {
+          const histData = await histRes.json();
+          setRecentMovements(histData);
+        }
       }
 
       // 5. Fetch Outcome Tracking Summary
-      const outcomeRes = await fetch(`${API_BASE}/decision-support/recommendations/outcomes/summary?organization_id=${orgId}&store_id=${storeId}`);
-      if (outcomeRes.ok) {
-        const outcomeData = await outcomeRes.json();
-        setOutcomeSummary(outcomeData);
+      if (can(['recommendations:view', 'recommendations:view_own'])) {
+        const outcomeRes = await fetch(`${API_BASE}/decision-support/recommendations/outcomes/summary?organization_id=${orgId}&store_id=${storeId}`);
+        if (outcomeRes.ok) {
+          const outcomeData = await outcomeRes.json();
+          setOutcomeSummary(outcomeData);
+        }
       }
 
     } catch (err) {
@@ -295,142 +458,64 @@ export default function App() {
     }
   };
 
+  if (!authReady) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+        Verifying authenticated session...
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <LoginScreen apiBase={API_BASE} onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  const activeNavItem = ALL_NAV_ITEMS.find((i) => i.id === activeTab);
+  const isTabPermitted = !activeNavItem || hasAnyPerm(activeNavItem.perms);
+  const showStoreKpis =
+    isTabPermitted &&
+    hasAnyPerm(['stores:view', 'recommendations:view']) &&
+    ['dashboard', 'forecasting', 'perishables', 'recommendations', 'ledger', 'reconciliation'].includes(activeTab);
+
   return (
     <div className="app-container">
-      {/* Sidebar */}
+      {/* Sidebar (Dynamically Generated from Server Permissions) */}
       <aside className="sidebar">
         <div className="sidebar-header">
           <div className="logo-icon">SS</div>
           <div>
             <h2 style={{ fontSize: '1.05rem', fontWeight: 700 }}>StockSignal</h2>
-            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>AI Inventory Integrity</p>
+            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {organizationName || 'AI Inventory Integrity'}
+            </p>
           </div>
         </div>
 
         <nav className="sidebar-nav">
-          {/* Group 1: Retail Operations */}
-          <div style={{ padding: '8px 12px 4px 12px', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Store Operations
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'pos' ? 'active' : ''}`}
-            onClick={() => setActiveTab('pos')}
-          >
-            <ShoppingCart size={18} />
-            <span>POS Billing & Checkout</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'returns' ? 'active' : ''}`}
-            onClick={() => setActiveTab('returns')}
-          >
-            <RotateCcw size={18} />
-            <span>Returns & Refunds</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'products' ? 'active' : ''}`}
-            onClick={() => setActiveTab('products')}
-          >
-            <Package size={18} />
-            <span>Product Master & Barcodes</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'procurement' ? 'active' : ''}`}
-            onClick={() => setActiveTab('procurement')}
-          >
-            <Truck size={18} />
-            <span>Suppliers & Purchase Orders</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'grn' ? 'active' : ''}`}
-            onClick={() => setActiveTab('grn')}
-          >
-            <PackageCheck size={18} />
-            <span>Goods Receiving (GRN)</span>
-          </div>
-
-          {/* Group 2: Inventory & Ledger */}
-          <div style={{ padding: '16px 12px 4px 12px', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Inventory & Ledger
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'ledger' ? 'active' : ''}`}
-            onClick={() => setActiveTab('ledger')}
-          >
-            <Boxes size={18} />
-            <span>Unified Double-Entry Ledger</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'reconciliation' ? 'active' : ''}`}
-            onClick={() => setActiveTab('reconciliation')}
-          >
-            <ShieldCheck size={18} />
-            <span>Physical Stock Audit & Count</span>
-          </div>
-
-          {/* Group 3: AI & Intelligence */}
-          <div style={{ padding: '16px 12px 4px 12px', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            AI & Decision Support
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
-            onClick={() => setActiveTab('dashboard')}
-          >
-            <TrendingUp size={18} />
-            <span>Overview & Live Health</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'forecasting' ? 'active' : ''}`}
-            onClick={() => setActiveTab('forecasting')}
-          >
-            <LineChart size={18} />
-            <span>Demand Forecast (ML)</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'perishables' ? 'active' : ''}`}
-            onClick={() => setActiveTab('perishables')}
-          >
-            <Clock size={18} />
-            <span>Perishable Expiry (FEFO)</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'recommendations' ? 'active' : ''}`}
-            onClick={() => setActiveTab('recommendations')}
-          >
-            <AlertTriangle size={18} />
-            <span>Action Recommendations</span>
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'uploads' ? 'active' : ''}`}
-            onClick={() => setActiveTab('uploads')}
-          >
-            <UploadCloud size={18} />
-            <span>Data Ingestion</span>
-          </div>
-
-          {/* Group 4: Administration */}
-          <div style={{ padding: '16px 12px 4px 12px', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Administration
-          </div>
-
-          <div 
-            className={`nav-item ${activeTab === 'admin' ? 'active' : ''}`}
-            onClick={() => setActiveTab('admin')}
-          >
-            <Shield size={18} />
-            <span>Staff RBAC & SaaS Controls</span>
-          </div>
+          {NAV_GROUPS.map((group, gIdx) => {
+            const visibleItems = group.items.filter((item) => hasAnyPerm(item.perms));
+            if (visibleItems.length === 0) return null;
+            return (
+              <React.Fragment key={group.title}>
+                <div style={{ padding: gIdx === 0 ? '8px 12px 4px 12px' : '16px 12px 4px 12px', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  {group.title}
+                </div>
+                {visibleItems.map((item) => {
+                  const IconComp = item.icon;
+                  return (
+                    <div
+                      key={item.id}
+                      className={`nav-item ${activeTab === item.id ? 'active' : ''}`}
+                      onClick={() => setActiveTab(item.id)}
+                    >
+                      <IconComp size={18} />
+                      <span>{item.label}</span>
+                    </div>
+                  );
+                })}
+              </React.Fragment>
+            );
+          })}
         </nav>
       </aside>
 
@@ -440,11 +525,6 @@ export default function App() {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <h1 style={{ fontSize: '1.6rem', fontWeight: 700 }}>Operational Decision Support</h1>
-              {overview?.data_mode && (
-                <span className={`badge ${overview.data_mode === 'REAL_DATA_MODE' ? 'badge-safe' : 'badge-watch'}`}>
-                  {overview.data_mode === 'REAL_DATA_MODE' ? '● Real Retailer Data' : '○ Demo Environment'}
-                </span>
-              )}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '6px' }}>
               <StoreIcon size={16} color="var(--accent)" />
@@ -475,49 +555,41 @@ export default function App() {
               )}
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            {/* User Profile & Role Switcher */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 10px', background: 'var(--bg-secondary)', borderRadius: '6px', border: '1px solid var(--border)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            {/* Authenticated User Identity */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('profile')}
+              title="View Profile & Security Settings"
+              style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '5px 12px', background: 'var(--bg-secondary)', borderRadius: '6px', border: '1px solid var(--border)', cursor: 'pointer', color: 'var(--text-main)' }}
+            >
               <UserCheck size={16} color="var(--accent)" />
               <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
-                <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>{currentUserName}</span>
-                <select
-                  value={currentUserRole}
-                  onChange={(e) => {
-                    const role = e.target.value;
-                    setCurrentUserRole(role);
-                    if (role === 'CASHIER') setCurrentUserName('Ramesh (Cashier)');
-                    else if (role === 'STORE_MANAGER') setCurrentUserName('Priya Sharma (Store Manager)');
-                    else if (role === 'RETAILER_ADMIN') setCurrentUserName('Arun Kumar (Retailer Admin)');
-                    else setCurrentUserName('Root Admin (Super Admin)');
-                  }}
-                  style={{
-                    background: 'transparent',
-                    border: 'none',
-                    color: 'var(--accent)',
-                    fontSize: '0.72rem',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    padding: 0,
-                    margin: 0,
-                  }}
-                >
-                  <option value="CASHIER">Role: Cashier</option>
-                  <option value="STORE_MANAGER">Role: Store Manager</option>
-                  <option value="RETAILER_ADMIN">Role: Retailer Admin</option>
-                  <option value="SUPER_ADMIN">Role: Super Admin</option>
-                </select>
+                <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>{authUser.full_name}</span>
+                <span style={{ color: 'var(--accent)', fontSize: '0.7rem', fontWeight: 700 }}>
+                  {authUser.role}
+                </span>
               </div>
-            </div>
+            </button>
 
             <button 
               className="btn" 
               onClick={() => selectedStore && loadStoreData(selectedStore.organization_id, selectedStore.id)}
               disabled={loading}
-              style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
             >
-              <RefreshCw size={16} className={loading ? 'spin' : ''} />
-              {loading ? 'Synchronizing...' : 'Refresh Live Data'}
+              <RefreshCw size={15} className={loading ? 'spin' : ''} />
+              {loading ? 'Syncing...' : 'Refresh'}
+            </button>
+
+            <button
+              className="btn"
+              onClick={handleLogout}
+              title="Sign Out"
+              style={{ display: 'flex', alignItems: 'center', gap: '6px', borderColor: 'rgba(220,38,38,0.35)', color: '#ef4444' }}
+            >
+              <LogOut size={15} />
+              <span>Logout</span>
             </button>
           </div>
         </div>
@@ -528,7 +600,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Global Key Stats — 100% Data-Driven Unified Ledger Truth */}
+        {/* Global Key Stats — Visible only on authorized management/analytics views */}
+        {showStoreKpis && (
         <div className="stats-grid">
           <div className="stat-card">
             <div className="stat-label">Active Monitored SKUs</div>
@@ -586,9 +659,18 @@ export default function App() {
             </div>
           </div>
         </div>
+        )}
+
+        {!isTabPermitted && (
+          <AccessDenied
+            requiredPermissions={activeNavItem?.perms || []}
+            userRole={authUser.role}
+            onGoHome={() => setActiveTab(getDefaultTabForRole(authUser.role, permissions))}
+          />
+        )}
 
         {/* Product Master & Barcodes Tab */}
-        {activeTab === 'products' && (
+        {isTabPermitted && activeTab === 'products' && (
           <ProductCatalog 
             apiBase={API_BASE}
             organizationId={selectedStore?.organization_id}
@@ -597,16 +679,18 @@ export default function App() {
         )}
 
         {/* POS Terminal & Barcode Scanner Tab (Phase 2 Foundation) */}
-        {activeTab === 'pos' && (
+        {isTabPermitted && activeTab === 'pos' && (
           <POSWorkspace
             apiBase={API_BASE}
-            organizationId={selectedStore?.organization_id}
+            organizationId={selectedStore?.organization_id || authUser.organization_id}
             selectedStore={selectedStore}
+            cashierName={authUser.full_name}
+            registerCode={`REG-${selectedStore?.store_code || '01'}-EXPRESS`}
           />
         )}
 
         {/* Returns & Refunds Tab (Phase 6) */}
-        {activeTab === 'returns' && (
+        {isTabPermitted && activeTab === 'returns' && (
           <ReturnsWorkspace
             apiBase={API_BASE}
             organizationId={selectedStore?.organization_id}
@@ -615,7 +699,7 @@ export default function App() {
         )}
 
         {/* Procurement & Purchase Orders Tab (Phase 3) */}
-        {activeTab === 'procurement' && (
+        {isTabPermitted && activeTab === 'procurement' && (
           <ProcurementWorkspace
             apiBase={API_BASE}
             organizationId={selectedStore?.organization_id}
@@ -624,7 +708,7 @@ export default function App() {
         )}
 
         {/* Goods Receiving (GRN) Tab (Phase 4) */}
-        {activeTab === 'grn' && (
+        {isTabPermitted && activeTab === 'grn' && (
           <GRNWorkspace
             apiBase={API_BASE}
             organizationId={selectedStore?.organization_id}
@@ -633,7 +717,7 @@ export default function App() {
         )}
 
         {/* Demand Forecasting Tab (LightGBM Trained Model) */}
-        {activeTab === 'forecasting' && (
+        {isTabPermitted && activeTab === 'forecasting' && (
           <div className="card">
             <div className="card-title">
               <div>
@@ -925,7 +1009,7 @@ export default function App() {
         )}
 
         {/* Dashboard Overview */}
-        {activeTab === 'dashboard' && (
+        {isTabPermitted && activeTab === 'dashboard' && (
           <>
             {/* Overview Analytics Graphs */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '20px', marginBottom: '24px' }}>
@@ -1076,7 +1160,7 @@ export default function App() {
         )}
 
         {/* Data Ingestion & Management Screen */}
-        {activeTab === 'uploads' && (
+        {isTabPermitted && activeTab === 'uploads' && (
           <>
             <div className="card">
               <div className="card-title">
@@ -1230,7 +1314,7 @@ export default function App() {
         )}
 
         {/* Unified Double-Entry Ledger View (Phase 7) */}
-        {activeTab === 'ledger' && (
+        {isTabPermitted && activeTab === 'ledger' && (
           <UnifiedLedgerWorkspace
             apiBase={API_BASE}
             organizationId={selectedStore?.organization_id}
@@ -1239,7 +1323,7 @@ export default function App() {
         )}
 
         {/* Perishables View */}
-        {activeTab === 'perishables' && (
+        {isTabPermitted && activeTab === 'perishables' && (
           <div className="card">
             <div className="card-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span>Perishable Batch Shelf-Life Monitor (FEFO Ranking)</span>
@@ -1310,7 +1394,7 @@ export default function App() {
         )}
 
         {/* Audit & Discrepancies View (Phase Eight Stock Count & Physical Reconciliation) */}
-        {activeTab === 'reconciliation' && (
+        {isTabPermitted && activeTab === 'reconciliation' && (
           <StockCountWorkspace
             apiBase={API_BASE}
             organizationId={selectedStore?.organization_id}
@@ -1319,7 +1403,7 @@ export default function App() {
         )}
 
         {/* Recommendations View */}
-        {activeTab === 'recommendations' && (
+        {isTabPermitted && activeTab === 'recommendations' && (
           <div>
             {/* Outcome Tracking Summary Dashboard */}
             {outcomeSummary?.financial_outcomes && (
@@ -1434,12 +1518,26 @@ export default function App() {
         )}
 
         {/* Enterprise Staff RBAC & SaaS Controls Tab */}
-        {activeTab === 'admin' && (
+        {isTabPermitted && activeTab === 'admin' && (
           <AdminWorkspace
             apiBase={API_BASE}
-            organizationId={selectedStore?.organization_id}
+            organizationId={selectedStore?.organization_id || authUser.organization_id}
             selectedStore={selectedStore}
-            currentUserRole={currentUserRole}
+            currentUserRole={authUser.role}
+            authUser={authUser}
+            permissions={permissions}
+          />
+        )}
+
+        {/* Employee Profile & Security Tab */}
+        {isTabPermitted && activeTab === 'profile' && (
+          <ProfileSettings
+            apiBase={API_BASE}
+            authUser={authUser}
+            organizationName={organizationName}
+            assignedStores={assignedStores}
+            permissions={permissions}
+            onPasswordChanged={handleLogout}
           />
         )}
       </main>

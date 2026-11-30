@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.deps import require_permission
 from app.db.session import get_db
 from app.schemas.procurement import (
     SupplierCreate,
@@ -22,7 +23,11 @@ from app.schemas.procurement import (
 )
 from app.services import procurement_service
 
-router = APIRouter(prefix="/api/v1/procurement", tags=["Procurement & Suppliers"])
+router = APIRouter(
+    prefix="/api/v1/procurement",
+    tags=["Procurement & Suppliers"],
+    dependencies=[Depends(require_permission("procurement:view", "procurement:manage"))],
+)
 
 
 class SupplierListResponse(BaseModel):

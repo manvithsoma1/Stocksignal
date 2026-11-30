@@ -32,7 +32,13 @@ import BarcodeScanner from './BarcodeScanner';
  * - Atomic checkout creating invoices and posting MovementType.SALE deductions to double-entry ledger.
  * - Printable thermal receipt view and recent sales log.
  */
-export default function POSWorkspace({ apiBase, organizationId, selectedStore }) {
+export default function POSWorkspace({ 
+  apiBase, 
+  organizationId, 
+  selectedStore, 
+  cashierName = "Operator (Cashier 01)", 
+  registerCode = "REG-01-EXPRESS" 
+}) {
   const [cart, setCart] = useState([]);
   const [lastScannedItem, setLastScannedItem] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
@@ -60,10 +66,6 @@ export default function POSWorkspace({ apiBase, organizationId, selectedStore })
   // Recent Store Invoices State
   const [recentInvoices, setRecentInvoices] = useState([]);
   const [invoicesLoading, setInvoicesLoading] = useState(false);
-
-  // Register Metadata
-  const registerCode = "REG-01-EXPRESS";
-  const cashierName = "Operator (Cashier 01)";
 
   // Fetch recent sales invoices
   const loadRecentInvoices = useCallback(async () => {

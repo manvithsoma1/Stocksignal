@@ -4,16 +4,20 @@ API router for inventory reconciliation, perishable risks, and recommendations.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from decimal import Decimal
+
 from typing import Annotated, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.api.deps import enforce_org_scope, enforce_store_scope, get_current_user, require_permission, resolve_actor
 from app.db.session import get_db
-from app.models.core import Batch, BucketType, Product, Store, StoreProduct
+from app.models.core import Batch, BucketType, Invoice, Product, Store, StoreProduct, User
 from app.models.uploads import DataUploadBatch, UploadStatus
+
 from app.services import ledger, outcome_tracking, perishable, reconciliation, recommendations
 from app.services.forecasting import inference
 
@@ -59,13 +63,20 @@ class VerifyRecommendationRequest(BaseModel):
 @router.get("/stores")
 def get_stores(
     organization_id: Optional[uuid.UUID] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """List all stores for selector dropdowns."""
+    """List stores within the authenticated user's authorized scope."""
+    actor = resolve_actor(current_user)
+    scoped_org = enforce_org_scope(actor, organization_id)
     query = select(Store)
-    if organization_id:
-        query = query.where(Store.organization_id == organization_id)
+    if scoped_org:
+        query = query.where(Store.organization_id == scoped_org)
     stores = db.execute(query).scalars().all()
+    if actor and actor.role.upper() not in {"SUPER_ADMIN", "RETAILER_ADMIN"}:
+        from app.services import auth_service
+        assigned_ids = set(auth_service.get_user_assigned_store_ids(db, actor))
+        stores = [s for s in stores if s.id in assigned_ids]
     return [
         {
             "id": s.id,
@@ -150,6 +161,7 @@ def _build_store_recommendations(
 def get_store_overview(
     organization_id: uuid.UUID,
     store_id: uuid.UUID,
+    current_user: User = Depends(require_permission("stores:view", "recommendations:view", "pos:access")),
     db: Session = Depends(get_db),
 ):
     """
@@ -159,6 +171,9 @@ def get_store_overview(
       - Urgent perishable batch count & estimated value at risk
       - Total pending action recommendations
     """
+    actor = resolve_actor(current_user)
+    organization_id = enforce_org_scope(actor, organization_id)
+    store_id = enforce_store_scope(db, actor, store_id)
     # 1. Active SKUs
     sp_count = db.execute(
         select(StoreProduct).where(
@@ -272,16 +287,203 @@ def get_store_overview(
     }
 
 
+@router.get("/organization-overview")
+def get_organization_overview(
+    organization_id: uuid.UUID,
+    current_user: User = Depends(require_permission("org:view", "platform:view")),
+    db: Session = Depends(get_db),
+):
+    """
+    Returns organization-level macro KPIs and overview for the Admin Dashboard:
+    - total_stores, total_products, total_users
+    - today_sales_amount, total_invoices_count, total_sales_amount
+    - total_inventory_valuation across all stores
+    - low_stock_count, out_of_stock_count
+    - urgent_batches_count, urgent_batches_value
+    - recent_transactions (latest completed invoices)
+    - store_performance_list (breakdown by store)
+    """
+    actor = resolve_actor(current_user)
+    organization_id = enforce_org_scope(actor, organization_id)
+    # 1. Stores count
+    stores = db.execute(
+        select(Store).where(Store.organization_id == organization_id)
+    ).scalars().all()
+    total_stores = len(stores)
+    active_stores = len([s for s in stores if s.status == "ACTIVE"])
+
+    # 2. Products count
+    products = db.execute(
+        select(Product).where(Product.organization_id == organization_id)
+    ).scalars().all()
+    total_products = len(products)
+    prod_map = {p.id: p for p in products}
+
+    # 3. Users count
+    total_users = db.execute(
+        select(func.count(User.id)).where(User.organization_id == organization_id)
+    ).scalar() or 0
+
+    # 4. Sales & Invoices Analytics
+    inv_stats = db.execute(
+        select(
+            func.count(Invoice.id),
+            func.coalesce(func.sum(Invoice.total_amount), Decimal("0.000")),
+        ).where(
+            Invoice.organization_id == organization_id,
+            Invoice.status == "COMPLETED",
+        )
+    ).first()
+    total_invoices_count = inv_stats[0] if inv_stats else 0
+    total_sales_amount = float(inv_stats[1]) if inv_stats else 0.0
+
+    # Today's sales
+    start_of_today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_stats = db.execute(
+        select(
+            func.count(Invoice.id),
+            func.coalesce(func.sum(Invoice.total_amount), Decimal("0.000")),
+        ).where(
+            Invoice.organization_id == organization_id,
+            Invoice.status == "COMPLETED",
+            Invoice.sale_datetime >= start_of_today,
+        )
+    ).first()
+    today_invoices_count = today_stats[0] if today_stats else 0
+    today_sales_amount = float(today_stats[1]) if today_stats else 0.0
+
+    # 5. Inventory across all stores
+    total_valuation = Decimal("0.000")
+    total_sellable = Decimal("0.000")
+    total_quarantined = Decimal("0.000")
+    low_stock_total = 0
+    out_of_stock_total = 0
+    store_performance = []
+
+    for s in stores:
+        balances = ledger.get_store_stock_balances(db, organization_id, s.id)
+        s_sellable = sum(b.sellable for b in balances.values())
+        s_quarantined = sum(b.quarantined for b in balances.values())
+        s_valuation = sum(
+            (b.sellable * prod_map[pid].base_purchase_price)
+            for pid, b in balances.items()
+            if pid in prod_map and b.sellable > Decimal("0.000")
+        )
+        total_valuation += s_valuation
+        total_sellable += s_sellable
+        total_quarantined += s_quarantined
+
+        # Store sales
+        s_sales = db.execute(
+            select(func.coalesce(func.sum(Invoice.total_amount), Decimal("0.000"))).where(
+                Invoice.organization_id == organization_id,
+                Invoice.store_id == s.id,
+                Invoice.status == "COMPLETED",
+            )
+        ).scalar() or Decimal("0.000")
+
+        # Low stock and out of stock
+        s_products = db.execute(
+            select(StoreProduct).where(
+                StoreProduct.organization_id == organization_id,
+                StoreProduct.store_id == s.id,
+            )
+        ).scalars().all()
+
+        s_out = sum(1 for sp in s_products if balances.get(sp.product_id) is None or balances[sp.product_id].sellable <= Decimal("0.000"))
+        s_low = sum(
+            1 for sp in s_products
+            if balances.get(sp.product_id)
+            and balances[sp.product_id].sellable > Decimal("0.000")
+            and sp.reorder_level is not None
+            and balances[sp.product_id].sellable <= sp.reorder_level
+        )
+        low_stock_total += s_low
+        out_of_stock_total += s_out
+
+        store_performance.append({
+            "store_id": str(s.id),
+            "store_code": s.store_code,
+            "name": s.name,
+            "status": s.status,
+            "active_skus": len(s_products),
+            "sellable_units": float(s_sellable),
+            "quarantined_units": float(s_quarantined),
+            "inventory_valuation": float(s_valuation),
+            "total_sales": float(s_sales),
+            "low_stock_count": s_low,
+            "out_of_stock_count": s_out,
+        })
+
+    # 6. Urgent perishable risk across all stores
+    urgent_all = []
+    for s in stores:
+        u = perishable.find_urgent_batches(db, organization_id, s.id, min_tier=perishable.RiskTier.WATCH)
+        urgent_all.extend(u)
+    total_urgent_value = sum(b.value_at_risk for b in urgent_all)
+
+    # 7. Recent Transactions (latest 8 invoices)
+    recent_invoices = db.execute(
+        select(Invoice)
+        .where(Invoice.organization_id == organization_id)
+        .order_by(Invoice.sale_datetime.desc())
+        .limit(8)
+    ).scalars().all()
+
+    store_names = {s.id: s.name for s in stores}
+    recent_txs = [
+        {
+            "invoice_id": str(inv.id),
+            "invoice_number": inv.invoice_number,
+            "store_name": store_names.get(inv.store_id, "Store"),
+            "customer_name": inv.customer_name or "Walk-in Customer",
+            "cashier_name": inv.cashier_name or "Cashier",
+            "payment_method": inv.payment_method,
+            "total_amount": float(inv.total_amount),
+            "status": inv.status,
+            "sale_datetime": inv.sale_datetime.isoformat() if inv.sale_datetime else None,
+        }
+        for inv in recent_invoices
+    ]
+
+    return {
+        "organization_id": str(organization_id),
+        "total_stores": total_stores,
+        "active_stores": active_stores,
+        "total_products": total_products,
+        "total_users": total_users,
+        "today_sales_amount": today_sales_amount,
+        "today_invoices_count": today_invoices_count,
+        "total_sales_amount": total_sales_amount,
+        "total_invoices_count": total_invoices_count,
+        "total_inventory_valuation": float(total_valuation),
+        "total_sellable_units": float(total_sellable),
+        "total_quarantined_units": float(total_quarantined),
+        "total_physical_units": float(total_sellable + total_quarantined),
+        "low_stock_count": low_stock_total,
+        "out_of_stock_count": out_of_stock_total,
+        "urgent_perishable_count": len(urgent_all),
+        "urgent_perishable_value": float(total_urgent_value),
+        "store_performance": store_performance,
+        "recent_transactions": recent_txs,
+    }
+
+
+
 @router.post("/reconcile/product")
 def reconcile_single_product(
     payload: ReconcileRequest,
+    current_user: User = Depends(require_permission("stock_counts:manage", "ledger:view")),
     db: Session = Depends(get_db),
 ):
     """Reconciles physical count against inventory ledger for a single product."""
+    actor = resolve_actor(current_user)
+    org_id = enforce_org_scope(actor, payload.organization_id)
+    store_id = enforce_store_scope(db, actor, payload.store_id)
     report = reconciliation.reconcile_product(
         db=db,
-        org_id=payload.organization_id,
-        store_id=payload.store_id,
+        org_id=org_id,
+        store_id=store_id,
         product_id=payload.product_id,
         physical_counts=payload.counts,
     )
@@ -293,9 +495,16 @@ def get_urgent_batches(
     organization_id: uuid.UUID,
     store_id: Optional[uuid.UUID] = None,
     min_tier: perishable.RiskTier = perishable.RiskTier.URGENT,
+    current_user: User = Depends(require_permission("perishables:view", "recommendations:view")),
     db: Session = Depends(get_db),
 ):
     """Identifies perishable batches requiring FEFO intervention or markdowns."""
+    actor = resolve_actor(current_user)
+    organization_id = enforce_org_scope(actor, organization_id)
+    if store_id:
+        store_id = enforce_store_scope(db, actor, store_id)
+    elif actor and actor.role.upper() not in {"SUPER_ADMIN", "RETAILER_ADMIN"}:
+        store_id = actor.store_id
     urgent = perishable.find_urgent_batches(
         db=db,
         org_id=organization_id,
@@ -332,12 +541,16 @@ def get_action_recommendations(
     organization_id: uuid.UUID,
     store_id: uuid.UUID,
     min_priority: recommendations.Priority = recommendations.Priority.MEDIUM,
+    current_user: User = Depends(require_permission("recommendations:view", "recommendations:view_own")),
     db: Session = Depends(get_db),
 ):
     """
     Synthesizes current stock levels, shelf-life expiry, and physical audit discrepancies
     into prioritized, actionable operational interventions dynamically.
     """
+    actor = resolve_actor(current_user)
+    organization_id = enforce_org_scope(actor, organization_id)
+    store_id = enforce_store_scope(db, actor, store_id)
     sp_list = db.execute(
         select(StoreProduct).where(
             StoreProduct.organization_id == organization_id,
@@ -386,14 +599,17 @@ def get_action_recommendations(
 def approve_recommendation_endpoint(
     id: uuid.UUID,
     payload: ApproveRecommendationRequest,
+    current_user: User = Depends(require_permission("recommendations:approve")),
     db: Session = Depends(get_db),
 ):
+    actor = resolve_actor(current_user)
+    org_id = enforce_org_scope(actor, payload.organization_id)
     try:
         return outcome_tracking.approve_recommendation(
             db=db,
             rec_id=id,
-            org_id=payload.organization_id,
-            approver_name=payload.approver_name,
+            org_id=org_id,
+            approver_name=actor.full_name if actor else payload.approver_name,
             notes=payload.notes,
         )
     except outcome_tracking.RecommendationNotFoundError as e:
@@ -406,14 +622,17 @@ def approve_recommendation_endpoint(
 def reject_recommendation_endpoint(
     id: uuid.UUID,
     payload: RejectRecommendationRequest,
+    current_user: User = Depends(require_permission("recommendations:approve")),
     db: Session = Depends(get_db),
 ):
+    actor = resolve_actor(current_user)
+    org_id = enforce_org_scope(actor, payload.organization_id)
     try:
         return outcome_tracking.reject_recommendation(
             db=db,
             rec_id=id,
-            org_id=payload.organization_id,
-            rejecter_name=payload.rejecter_name,
+            org_id=org_id,
+            rejecter_name=actor.full_name if actor else payload.rejecter_name,
             reason=payload.reason,
         )
     except outcome_tracking.RecommendationNotFoundError as e:
@@ -426,13 +645,16 @@ def reject_recommendation_endpoint(
 def assign_recommendation_endpoint(
     id: uuid.UUID,
     payload: AssignRecommendationRequest,
+    current_user: User = Depends(require_permission("recommendations:assign", "recommendations:approve")),
     db: Session = Depends(get_db),
 ):
+    actor = resolve_actor(current_user)
+    org_id = enforce_org_scope(actor, payload.organization_id)
     try:
         return outcome_tracking.assign_recommendation(
             db=db,
             rec_id=id,
-            org_id=payload.organization_id,
+            org_id=org_id,
             assignee_name=payload.assignee_name,
         )
     except outcome_tracking.RecommendationNotFoundError as e:
@@ -445,13 +667,16 @@ def assign_recommendation_endpoint(
 def execute_recommendation_endpoint(
     id: uuid.UUID,
     payload: ExecuteRecommendationRequest,
+    current_user: User = Depends(require_permission("recommendations:execute")),
     db: Session = Depends(get_db),
 ):
+    actor = resolve_actor(current_user)
+    org_id = enforce_org_scope(actor, payload.organization_id)
     try:
         return outcome_tracking.execute_recommendation(
             db=db,
             rec_id=id,
-            org_id=payload.organization_id,
+            org_id=org_id,
             execution_notes=payload.execution_notes,
         )
     except outcome_tracking.RecommendationNotFoundError as e:
@@ -464,14 +689,17 @@ def execute_recommendation_endpoint(
 def verify_recommendation_endpoint(
     id: uuid.UUID,
     payload: VerifyRecommendationRequest,
+    current_user: User = Depends(require_permission("recommendations:verify", "recommendations:approve")),
     db: Session = Depends(get_db),
 ):
+    actor = resolve_actor(current_user)
+    org_id = enforce_org_scope(actor, payload.organization_id)
     try:
         return outcome_tracking.verify_recommendation_outcome(
             db=db,
             rec_id=id,
-            org_id=payload.organization_id,
-            verifier_name=payload.verifier_name,
+            org_id=org_id,
+            verifier_name=actor.full_name if actor else payload.verifier_name,
             realized_benefit=payload.realized_benefit,
             outcome_notes=payload.outcome_notes,
         )
@@ -485,8 +713,13 @@ def verify_recommendation_endpoint(
 def get_recommendation_outcomes_summary(
     organization_id: uuid.UUID,
     store_id: Optional[uuid.UUID] = None,
+    current_user: User = Depends(require_permission("recommendations:view", "recommendations:view_own")),
     db: Session = Depends(get_db),
 ):
+    actor = resolve_actor(current_user)
+    organization_id = enforce_org_scope(actor, organization_id)
+    if store_id:
+        store_id = enforce_store_scope(db, actor, store_id)
     return outcome_tracking.get_outcome_summary(
         db=db,
         org_id=organization_id,
@@ -500,11 +733,15 @@ def get_sku_demand_forecast(
     store_id: uuid.UUID,
     product_id: uuid.UUID,
     horizon_days: int = Query(14, ge=1, le=60),
+    current_user: User = Depends(require_permission("forecasting:view")),
     db: Session = Depends(get_db),
 ):
     """
     ML demand forecast and stockout risk projection using trained LightGBM model.
     """
+    actor = resolve_actor(current_user)
+    organization_id = enforce_org_scope(actor, organization_id)
+    store_id = enforce_store_scope(db, actor, store_id)
     return inference.forecast_sku_demand(
         db=db,
         org_id=organization_id,
@@ -518,9 +755,13 @@ def get_sku_demand_forecast(
 def get_store_products(
     organization_id: uuid.UUID,
     store_id: uuid.UUID,
+    current_user: User = Depends(require_permission("products:view", "pos:access")),
     db: Session = Depends(get_db),
 ):
     """List catalog store products with SKUs and names."""
+    actor = resolve_actor(current_user)
+    organization_id = enforce_org_scope(actor, organization_id)
+    store_id = enforce_store_scope(db, actor, store_id)
     sp_list = db.execute(
         select(StoreProduct).where(
             StoreProduct.organization_id == organization_id,

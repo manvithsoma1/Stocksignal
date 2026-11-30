@@ -58,6 +58,74 @@ export default function ProductCatalog({ apiBase, organizationId, selectedStore 
   const [barcodeActionLoading, setBarcodeActionLoading] = useState(false);
   const [barcodeActionError, setBarcodeActionError] = useState(null);
 
+  // Edit Product Modal State
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [editFormData, setEditFormData] = useState({
+    name: '',
+    category: '',
+    brand: '',
+    unit_of_measure: 'unit',
+    base_purchase_price: '0.000',
+    base_selling_price: '0.000',
+    tax_rate_pct: '18.00',
+    status: 'ACTIVE'
+  });
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editError, setEditError] = useState(null);
+
+  const handleOpenEditModal = (p) => {
+    setEditingProduct(p);
+    setEditFormData({
+      name: p.name || '',
+      category: p.category || '',
+      brand: p.brand || '',
+      unit_of_measure: p.unit_of_measure || 'unit',
+      base_purchase_price: String(p.base_purchase_price || '0.000'),
+      base_selling_price: String(p.base_selling_price || '0.000'),
+      tax_rate_pct: String(p.tax_rate_pct || '18.00'),
+      status: p.status || 'ACTIVE'
+    });
+    setEditError(null);
+  };
+
+  const handleSaveEditProduct = async (e) => {
+    e.preventDefault();
+    if (!editingProduct || !organizationId) return;
+
+    try {
+      setEditSubmitting(true);
+      setEditError(null);
+
+      const res = await fetch(`${apiBase}/products/${editingProduct.id}?organization_id=${organizationId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: editFormData.name.trim(),
+          category: editFormData.category.trim() || undefined,
+          brand: editFormData.brand.trim() || undefined,
+          unit_of_measure: editFormData.unit_of_measure.trim() || 'unit',
+          base_purchase_price: parseFloat(editFormData.base_purchase_price) || 0,
+          base_selling_price: parseFloat(editFormData.base_selling_price) || 0,
+          tax_rate_pct: parseFloat(editFormData.tax_rate_pct) || 0,
+          status: editFormData.status
+        })
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || 'Failed to update product details');
+      }
+
+      setEditingProduct(null);
+      fetchProducts();
+    } catch (err) {
+      setEditError(err.message);
+    } finally {
+      setEditSubmitting(false);
+    }
+  };
+
+
   useEffect(() => {
     if (organizationId) {
       fetchProducts();
@@ -498,20 +566,37 @@ export default function ProductCatalog({ apiBase, organizationId, selectedStore 
                         </span>
                       </td>
                       <td style={{ textAlign: 'center' }}>
-                        <button 
-                          className="btn" 
-                          style={{ 
-                            padding: '4px 10px', 
-                            fontSize: '0.78rem', 
-                            background: 'var(--bg-secondary)', 
-                            color: 'var(--text-main)', 
-                            border: '1px solid var(--border)' 
-                          }}
-                          onClick={() => setSelectedProductForBarcodes(p)}
-                        >
-                          <BarcodeIcon size={12} style={{ display: 'inline', marginRight: '4px' }} />
-                          {activeBarcodesCount} Active
-                        </button>
+                        <div style={{ display: 'flex', gap: '6px', justifyContent: 'center' }}>
+                          <button 
+                            className="btn" 
+                            style={{ 
+                              padding: '4px 8px', 
+                              fontSize: '0.78rem', 
+                              background: 'var(--bg-secondary)', 
+                              color: 'var(--text-main)', 
+                              border: '1px solid var(--border)' 
+                            }}
+                            onClick={() => setSelectedProductForBarcodes(p)}
+                            title="Manage Product Barcodes"
+                          >
+                            <BarcodeIcon size={12} style={{ display: 'inline', marginRight: '4px' }} />
+                            {activeBarcodesCount} Barcodes
+                          </button>
+                          <button 
+                            className="btn" 
+                            style={{ 
+                              padding: '4px 8px', 
+                              fontSize: '0.78rem', 
+                              background: 'var(--bg-secondary)', 
+                              color: 'var(--text-main)', 
+                              border: '1px solid var(--border)' 
+                            }}
+                            onClick={() => handleOpenEditModal(p)}
+                            title="Edit Product Details & Pricing"
+                          >
+                            Edit
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -899,7 +984,148 @@ export default function ProductCatalog({ apiBase, organizationId, selectedStore 
           </div>
         </div>
       )}
+      {/* EDIT PRODUCT DETAILS MODAL */}
+      {editingProduct && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          background: 'rgba(0,0,0,0.5)',
+          backdropFilter: 'blur(4px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+          padding: '20px'
+        }}>
+          <div className="card" style={{ maxWidth: '540px', width: '100%', maxHeight: '90vh', overflowY: 'auto' }}>
+            <div className="card-title">
+              <span>Edit Product Details: {editingProduct.sku}</span>
+              <button 
+                onClick={() => setEditingProduct(null)}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {editError && (
+              <div style={{ padding: '8px 12px', background: 'rgba(239, 68, 68, 0.1)', color: 'var(--danger)', borderRadius: '6px', fontSize: '0.85rem', marginBottom: '16px' }}>
+                {editError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveEditProduct}>
+              <div style={{ marginBottom: '12px' }}>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>Product Name</label>
+                <input 
+                  type="text" 
+                  required
+                  value={editFormData.name}
+                  onChange={(e) => setEditFormData({ ...editFormData, name: e.target.value })}
+                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>Category</label>
+                  <input 
+                    type="text" 
+                    value={editFormData.category}
+                    onChange={(e) => setEditFormData({ ...editFormData, category: e.target.value })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>Brand</label>
+                  <input 
+                    type="text" 
+                    value={editFormData.brand}
+                    onChange={(e) => setEditFormData({ ...editFormData, brand: e.target.value })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>Base Purchase Price (₹)</label>
+                  <input 
+                    type="number" 
+                    step="0.001"
+                    min="0"
+                    required
+                    value={editFormData.base_purchase_price}
+                    onChange={(e) => setEditFormData({ ...editFormData, base_purchase_price: e.target.value })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>Base Selling Price (₹)</label>
+                  <input 
+                    type="number" 
+                    step="0.001"
+                    min="0"
+                    required
+                    value={editFormData.base_selling_price}
+                    onChange={(e) => setEditFormData({ ...editFormData, base_selling_price: e.target.value })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '16px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>GST Tax Rate (%)</label>
+                  <select
+                    value={editFormData.tax_rate_pct}
+                    onChange={(e) => setEditFormData({ ...editFormData, tax_rate_pct: e.target.value })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                  >
+                    <option value="0.00">0% (Nil)</option>
+                    <option value="5.00">5%</option>
+                    <option value="12.00">12%</option>
+                    <option value="18.00">18%</option>
+                    <option value="28.00">28%</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '4px' }}>Catalog Status</label>
+                  <select
+                    value={editFormData.status}
+                    onChange={(e) => setEditFormData({ ...editFormData, status: e.target.value })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
+                  >
+                    <option value="ACTIVE">ACTIVE (Available for POS & Purchase)</option>
+                    <option value="INACTIVE">INACTIVE (Discontinued)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                <button 
+                  type="button" 
+                  className="btn" 
+                  onClick={() => setEditingProduct(null)}
+                  style={{ background: 'transparent', color: 'var(--text-main)', border: '1px solid var(--border)' }}
+                >
+                  Cancel
+                </button>
+                <button 
+                  type="submit" 
+                  className="btn btn-primary"
+                  disabled={editSubmitting}
+                >
+                  {editSubmitting ? 'Saving Changes...' : 'Save Product Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+
 

@@ -91,6 +91,10 @@ def validate_cart(db: Session, org_id: uuid.UUID, store_id: uuid.UUID, items: Li
         ).scalar_one_or_none()
         if not product:
             raise ValueError(f"Product {item.product_id} not found in this organization")
+        if product.status != "ACTIVE":
+            raise ValueError(f"Product '{product.name}' (SKU: {product.sku}) is {product.status} and cannot be sold")
+
+
 
         # Resolve server-side price (enforces store override or base fallback)
         unit_price, tax_rate = _resolve_product_price(db, org_id, store_id, product)
@@ -179,6 +183,10 @@ def checkout_cart(db: Session, payload: POSCheckoutRequest) -> InvoiceResponse:
         ).scalar_one_or_none()
         if not product:
             raise ValueError(f"Product {item.product_id} not found in this organization")
+        if product.status != "ACTIVE":
+            raise ValueError(f"Product '{product.name}' (SKU: {product.sku}) is {product.status} and cannot be sold")
+
+
 
         # Resolve server-side selling price
         unit_price, tax_rate = _resolve_product_price(db, org_id, store_id, product)

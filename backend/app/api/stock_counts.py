@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.deps import require_permission
 from app.db.session import get_db
 from app.schemas.stock_count import (
     RecordCountItemsRequest,
@@ -18,7 +19,11 @@ from app.schemas.stock_count import (
 )
 from app.services import stock_count_service
 
-router = APIRouter(prefix="/api/v1/stock-counts", tags=["Physical Stock Counts"])
+router = APIRouter(
+    prefix="/api/v1/stock-counts",
+    tags=["Physical Stock Counts"],
+    dependencies=[Depends(require_permission("stock_counts:view", "stock_counts:manage"))],
+)
 
 
 class StockCountSessionListResponse(BaseModel):

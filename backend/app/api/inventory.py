@@ -9,6 +9,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.api.deps import require_permission
 from app.db.session import SessionLocal
 from app.schemas.inventory import (
     BatchBalancesResponse,
@@ -23,7 +24,11 @@ from app.schemas.inventory import (
 )
 from app.services import ledger
 
-router = APIRouter(prefix="/api/v1/inventory", tags=["inventory"])
+router = APIRouter(
+    prefix="/api/v1/inventory",
+    tags=["inventory"],
+    dependencies=[Depends(require_permission("ledger:view"))],
+)
 
 
 def get_db():

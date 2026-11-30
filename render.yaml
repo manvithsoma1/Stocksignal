@@ -1,5 +1,5 @@
 services:
-  # ── FastAPI Backend ──────────────────────────────────────────────
+  # ── FastAPI Backend (Render Free Tier) ───────────────────────────
   - type: web
     name: stocksignal-api
     runtime: docker
@@ -17,10 +17,30 @@ services:
         value: require
       - key: ENABLE_TENANT_ISOLATION
         value: "true"
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: SESSION_TTL_HOURS
+        value: "24"
+      - key: SEED_ON_STARTUP
+        value: "true"
     healthCheckPath: /health
 
+  # ── React/Vite Frontend (Render Free Static Site) ────────────────
+  - type: web
+    name: stocksignal-web
+    runtime: static
+    buildCommand: cd frontend && npm ci && npm run build
+    staticPublishPath: frontend/dist
+    envVars:
+      - key: VITE_API_BASE
+        value: https://stocksignal-api.onrender.com/api/v1
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+
 databases:
-  # ── PostgreSQL (free tier, 90-day TTL on Render free plan) ───────
+  # ── PostgreSQL (Render Free Tier) ────────────────────────────────
   - name: stocksignal-db
     plan: free
     databaseName: stocksignal
