@@ -87,8 +87,14 @@ export default function ProfileSettings({ apiBase, authUser, organizationName, a
       <div className="card" style={{ marginBottom: 0 }}>
         <div className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <KeyRound size={18} color="var(--accent)" />
-          <span>Change Password</span>
+          <span>Password &amp; Login Security</span>
         </div>
+        {!['STORE_MANAGER', 'RETAILER_ADMIN', 'SUPER_ADMIN'].includes(authUser?.role) ? (
+          <div style={{ padding: '14px', borderRadius: '8px', background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: '0.86rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+            <strong>Managed by Administration:</strong> Only a <strong>Store Manager</strong>, <strong>Retailer Admin</strong>, or <strong>Root Admin</strong> can update or reset your password and login credentials.
+          </div>
+        ) : (
+          <>
         {status && (
           <div style={{
             display: 'flex',
@@ -142,6 +148,8 @@ export default function ProfileSettings({ apiBase, authUser, organizationName, a
             {loading ? 'Updating Password...' : 'Update Password'}
           </button>
         </form>
+          </>
+        )}
       </div>
     </div>
   );

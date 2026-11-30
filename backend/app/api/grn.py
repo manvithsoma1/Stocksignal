@@ -15,6 +15,7 @@ from app.schemas.grn import (
     GRNCreate,
     GRNResponse,
     GRNReceiveResult,
+    GRNUpdateRequest,
 )
 from app.services import grn_service
 
@@ -112,6 +113,27 @@ def get_goods_receipt_note(
             detail=f"Goods Receipt Note {grn_id} not found in this organization",
         )
     return grn
+
+
+@router.patch("/{grn_id}", response_model=GRNResponse)
+def update_goods_receipt_note(
+    grn_id: uuid.UUID,
+    payload: GRNUpdateRequest,
+    organization_id: uuid.UUID = Query(..., description="Organization scope"),
+    db: Session = Depends(get_db),
+):
+    """Update GRN supplier invoice number, received date, or notes."""
+    try:
+        return grn_service.update_goods_receipt_note(
+            db=db,
+            organization_id=organization_id,
+            grn_id=grn_id,
+            supplier_invoice_number=payload.supplier_invoice_number,
+            received_date=payload.received_date,
+            notes=payload.notes,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
 @router.post("/{grn_id}/receive", response_model=GRNReceiveResult)

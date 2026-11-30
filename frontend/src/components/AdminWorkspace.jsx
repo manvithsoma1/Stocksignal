@@ -1137,13 +1137,19 @@ export default function AdminWorkspace({
               </div>
             </div>
 
-            <button
-              className="btn btn-primary"
-              onClick={() => setIsEditSubModalOpen(true)}
-              style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
-            >
-              <Edit2 size={16} /> Modify Plan & Resource Quotas
-            </button>
+            {currentUserRole === 'SUPER_ADMIN' ? (
+              <button
+                className="btn btn-primary"
+                onClick={() => setIsEditSubModalOpen(true)}
+                style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+              >
+                <Edit2 size={16} /> Modify Plan &amp; Resource Quotas
+              </button>
+            ) : (
+              <div style={{ padding: '10px 12px', borderRadius: '6px', background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: '0.8rem', color: 'var(--text-muted)', textAlign: 'center' }}>
+                Plan &amp; quota changes are managed by StockSignal Platform Support (Root Admin).
+              </div>
+            )}
           </div>
 
           <div className="card" style={{ padding: '24px' }}>

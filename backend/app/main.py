@@ -12,6 +12,7 @@ from app.api.pos import router as pos_router
 from app.api.returns import router as returns_router
 from app.api.stock_counts import router as stock_counts_router
 from app.api.auth import router as auth_router
+from app.api.platform import router as platform_router
 
 app = FastAPI(title="StockSignal API", version="0.1.0")
 
@@ -33,6 +34,7 @@ app.include_router(pos_router)
 app.include_router(returns_router)
 app.include_router(stock_counts_router)
 app.include_router(auth_router)
+app.include_router(platform_router)
 
 @app.get("/")
 def root():

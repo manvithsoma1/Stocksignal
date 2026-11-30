@@ -228,16 +228,20 @@ export default function POSWorkspace({
       const res = await fetch(`${apiBase}/products/${product.id}/price?organization_id=${organizationId}&store_id=${selectedStore?.id}`);
       if (!res.ok) throw new Error("Price resolution failed");
       const priceData = await res.json();
+      const unitPrice = priceData.resolved_price ?? priceData.resolved_selling_price ?? product.base_selling_price;
 
       handleScanSuccess({
         product_id: product.id,
         sku: product.sku,
+        product_name: product.name,
         name: product.name,
+        scanned_barcode: product.primary_barcode?.barcode || '',
         barcode: product.primary_barcode?.barcode || '',
-        resolved_price: priceData.resolved_price,
+        resolved_selling_price: unitPrice,
+        resolved_price: unitPrice,
         base_selling_price: product.base_selling_price,
-        tax_rate_pct: priceData.tax_rate_pct,
-        is_store_specific_override: priceData.is_store_specific_override
+        tax_rate_pct: priceData.tax_rate_pct ?? product.tax_rate_pct ?? 0,
+        is_store_specific_override: priceData.is_store_specific_override ?? false
       });
     } catch (err) {
       console.error(err);

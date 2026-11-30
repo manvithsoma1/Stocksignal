@@ -31,6 +31,7 @@ import GRNWorkspace from './components/GRNWorkspace';
 import UnifiedLedgerWorkspace from './components/UnifiedLedgerWorkspace';
 import StockCountWorkspace from './components/StockCountWorkspace';
 import AdminWorkspace from './components/AdminWorkspace';
+import RootAdminWorkspace from './components/RootAdminWorkspace';
 import LoginScreen from './components/LoginScreen';
 import AccessDenied from './components/AccessDenied';
 import ProfileSettings from './components/ProfileSettings';
@@ -75,7 +76,8 @@ const NAV_GROUPS = [
   {
     title: 'Administration',
     items: [
-      { id: 'admin', label: 'Governance, RBAC & SaaS', icon: Shield, perms: ['platform:view', 'org:view', 'users:view', 'users:manage', 'users:manage_store', 'stores:manage', 'subscription:view', 'audit:view'] },
+      { id: 'platform', label: 'Platform Owner (Root Admin)', icon: Shield, perms: ['platform:view'] },
+      { id: 'admin', label: 'Retailer Governance & Staff', icon: Shield, perms: ['org:view', 'users:view', 'users:manage', 'users:manage_store', 'stores:manage', 'subscription:view', 'audit:view'] },
       { id: 'profile', label: 'Profile & Security', icon: User, perms: ['profile:view', 'pos:access'] },
     ],
   },
@@ -154,7 +156,8 @@ export default function App() {
 
   const getDefaultTabForRole = (role, perms) => {
     const can = (list) => list.some((p) => perms.includes(p));
-    if (role === 'SUPER_ADMIN' || role === 'RETAILER_ADMIN') return 'admin';
+    if (role === 'SUPER_ADMIN') return 'platform';
+    if (role === 'RETAILER_ADMIN') return 'admin';
     if (role === 'STORE_MANAGER' && can(['stores:view'])) return 'dashboard';
     if (can(['pos:access'])) return 'pos';
     const firstAllowed = ALL_NAV_ITEMS.find((i) => can(i.perms));
@@ -1666,6 +1669,11 @@ export default function App() {
               })()}
             </div>
           </div>
+        )}
+
+        {/* Software Owner / Root Admin Platform Console */}
+        {isTabPermitted && activeTab === 'platform' && (
+          <RootAdminWorkspace apiBase={API_BASE} />
         )}
 
         {/* Enterprise Staff RBAC & SaaS Controls Tab */}

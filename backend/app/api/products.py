@@ -105,6 +105,30 @@ def get_product_by_barcode(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+@router.get("/{product_id}/price", summary="Resolve store-specific selling price for a product")
+def get_product_price(
+    product_id: uuid.UUID,
+    organization_id: uuid.UUID = Query(..., description="Organization ID"),
+    store_id: Optional[uuid.UUID] = Query(None, description="Store ID for store-specific price resolution"),
+    current_user: User = Depends(require_permission("pos:access", "products:view")),
+    db: Session = Depends(get_db),
+):
+    actor = resolve_actor(current_user)
+    scoped_org = enforce_org_scope(actor, organization_id)
+    scoped_store = enforce_store_scope(db, actor, store_id)
+    try:
+        return product_service.resolve_product_price_by_id(
+            db=db,
+            org_id=scoped_org,
+            product_id=product_id,
+            store_id=scoped_store,
+        )
+    except product_service.ProductNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except product_service.ProductNotMappedToStoreError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 @router.get("/{product_id}", response_model=ProductResponse, summary="Get product details by ID")
 def get_product_by_id(
     product_id: uuid.UUID,

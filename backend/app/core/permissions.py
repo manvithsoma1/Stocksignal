@@ -72,8 +72,9 @@ ALL_PERMISSIONS = [
     "recommendations:assign",
     "recommendations:execute",
     "recommendations:verify",
-    # Self-service
+    # Self-service & password governance
     "profile:view",
+    "password:manage",
 ]
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
@@ -87,7 +88,6 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "users:manage_store",
         "users:assign_roles",
         "subscription:view",
-        "subscription:manage",
         "audit:view",
         "audit:view_store",
         "products:view",
@@ -115,6 +115,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "recommendations:execute",
         "recommendations:verify",
         "profile:view",
+        "password:manage",
     },
     "STORE_MANAGER": {
         "stores:view",
@@ -122,6 +123,10 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "users:manage_store",
         "audit:view_store",
         "products:view",
+        "products:manage",
+        "pricing:manage",
+        "procurement:view",
+        "procurement:manage",
         "grn:view",
         "grn:manage",
         "ledger:view",
@@ -140,10 +145,12 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "recommendations:execute",
         "recommendations:verify",
         "profile:view",
+        "password:manage",
     },
     "SUPERVISOR": {
         "stores:view",
         "products:view",
+        "products:manage",
         "ledger:view",
         "stock_counts:view",
         "pos:access",
@@ -159,6 +166,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     "INVENTORY_EXECUTIVE": {
         "stores:view",
         "products:view",
+        "products:manage",
         "grn:view",
         "grn:manage",
         "ledger:view",
@@ -172,6 +180,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     "PROCUREMENT_EXECUTIVE": {
         "stores:view",
         "products:view",
+        "products:manage",
         "procurement:view",
         "procurement:manage",
         "grn:view",
@@ -185,6 +194,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "pos:access",
         "pos:invoices:view_own",
         "products:view",
+        "products:manage",
         "recommendations:view_own",
         "recommendations:execute",
         "profile:view",

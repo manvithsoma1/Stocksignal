@@ -35,6 +35,36 @@ export default function GRNWorkspace({ apiBase, organizationId, selectedStore })
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState(null);
+  const [editingGrn, setEditingGrn] = useState(null);
+  const [editGrnInvoice, setEditGrnInvoice] = useState('');
+  const [editGrnDate, setEditGrnDate] = useState('');
+  const [editGrnNotes, setEditGrnNotes] = useState('');
+
+  const handleUpdateGrnInvoice = async (e) => {
+    e.preventDefault();
+    if (!editingGrn || !organizationId) return;
+    try {
+      setSubmitting(true);
+      const res = await fetch(`${apiBase}/grn/${editingGrn.id}?organization_id=${organizationId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          supplier_invoice_number: editGrnInvoice.trim() || null,
+          received_date: editGrnDate || null,
+          notes: editGrnNotes.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Failed to update GRN invoice');
+      setEditingGrn(null);
+      setStatusMessage({ type: 'success', text: `Updated GRN ${data.grn_number} invoice details.` });
+      await loadWorkspaceData();
+    } catch (err) {
+      setStatusMessage({ type: 'error', text: err.message });
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   // Fetch suppliers, open POs, and recent GRNs on mount/store change
   const loadWorkspaceData = useCallback(async () => {
@@ -683,20 +713,35 @@ export default function GRNWorkspace({ apiBase, organizationId, selectedStore })
                       </span>
                     </td>
                     <td style={{ padding: '10px 12px', textAlign: 'right' }}>
-                      {g.status === 'DRAFT' && (
+                      <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
                         <button
-                          onClick={() => handleReceiveDraft(g.id)}
-                          className="btn btn-primary"
-                          style={{ fontSize: '0.75rem', padding: '4px 8px', backgroundColor: '#059669' }}
+                          type="button"
+                          onClick={() => {
+                            setEditingGrn(g);
+                            setEditGrnInvoice(g.supplier_invoice_number || '');
+                            setEditGrnDate(g.received_date || '');
+                            setEditGrnNotes(g.notes || '');
+                          }}
+                          className="btn"
+                          style={{ fontSize: '0.72rem', padding: '4px 8px' }}
                         >
-                          Post to Ledger
+                          Edit Invoice
                         </button>
-                      )}
-                      {g.status === 'RECEIVED' && (
-                        <span style={{ fontSize: '0.75rem', color: '#10b981', display: 'flex', alignItems: 'center', gap: '4px', justifyContent: 'flex-end' }}>
-                          <CheckCircle2 size={14} /> Ledger Posted
-                        </span>
-                      )}
+                        {g.status === 'DRAFT' && (
+                          <button
+                            onClick={() => handleReceiveDraft(g.id)}
+                            className="btn btn-primary"
+                            style={{ fontSize: '0.75rem', padding: '4px 8px', backgroundColor: '#059669' }}
+                          >
+                            Post to Ledger
+                          </button>
+                        )}
+                        {g.status === 'RECEIVED' && (
+                          <span style={{ fontSize: '0.75rem', color: '#10b981', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                            <CheckCircle2 size={14} /> Ledger Posted
+                          </span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -705,6 +750,48 @@ export default function GRNWorkspace({ apiBase, organizationId, selectedStore })
           </div>
         )}
       </div>
+
+      {editingGrn && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px' }}>
+          <div className="card" style={{ maxWidth: '440px', width: '100%', padding: '24px' }}>
+            <h3 style={{ margin: '0 0 14px 0', fontSize: '1.1rem' }}>Update GRN Invoice: {editingGrn.grn_number}</h3>
+            <form onSubmit={handleUpdateGrnInvoice} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Supplier Invoice Number</label>
+                <input
+                  type="text"
+                  value={editGrnInvoice}
+                  onChange={(e) => setEditGrnInvoice(e.target.value)}
+                  placeholder="e.g. INV-SUP-2026-009"
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Received Date</label>
+                <input
+                  type="date"
+                  value={editGrnDate}
+                  onChange={(e) => setEditGrnDate(e.target.value)}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', marginBottom: '4px' }}>Notes</label>
+                <textarea
+                  rows={3}
+                  value={editGrnNotes}
+                  onChange={(e) => setEditGrnNotes(e.target.value)}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
+                <button type="button" className="btn" onClick={() => setEditingGrn(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" disabled={submitting}>Save Invoice</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

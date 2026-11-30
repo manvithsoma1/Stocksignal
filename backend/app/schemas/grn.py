@@ -90,6 +90,12 @@ class GRNResponse(BaseModel):
     po_number: Optional[str] = None
 
 
+class GRNUpdateRequest(BaseModel):
+    supplier_invoice_number: Optional[str] = Field(default=None, max_length=100)
+    received_date: Optional[date] = None
+    notes: Optional[str] = None
+
+
 class GRNReceiveResult(BaseModel):
     grn: GRNResponse
     movements_created: int

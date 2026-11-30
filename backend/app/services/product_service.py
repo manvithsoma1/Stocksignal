@@ -390,3 +390,48 @@ def resolve_product_by_barcode(
         tax_rate_pct=product.tax_rate_pct,
     )
 
+
+def resolve_product_price_by_id(
+    db: Session,
+    org_id: uuid.UUID,
+    product_id: uuid.UUID,
+    store_id: Optional[uuid.UUID] = None,
+) -> dict:
+    """Resolve store-specific selling price (or base fallback) for a product ID (used by POS manual search)."""
+    product = db.execute(
+        select(Product).where(Product.organization_id == org_id, Product.id == product_id)
+    ).scalar_one_or_none()
+    if not product:
+        raise ProductNotFoundError(f"Product {product_id} not found")
+    if product.status != "ACTIVE":
+        raise ProductNotMappedToStoreError(f"Product '{product.name}' is {product.status} and cannot be sold")
+
+    store_price = None
+    is_store_override = False
+    resolved_selling_price = product.base_selling_price
+
+    if store_id is not None:
+        sp = db.execute(
+            select(StoreProduct).where(
+                StoreProduct.organization_id == org_id,
+                StoreProduct.store_id == store_id,
+                StoreProduct.product_id == product.id,
+            )
+        ).scalar_one_or_none()
+        if sp and sp.store_selling_price is not None and sp.store_selling_price >= Decimal("0.000"):
+            store_price = sp.store_selling_price
+            resolved_selling_price = sp.store_selling_price
+            is_store_override = True
+
+    return {
+        "product_id": str(product.id),
+        "sku": product.sku,
+        "product_name": product.name,
+        "resolved_price": float(resolved_selling_price),
+        "resolved_selling_price": float(resolved_selling_price),
+        "base_selling_price": float(product.base_selling_price),
+        "store_selling_price": float(store_price) if store_price is not None else None,
+        "tax_rate_pct": float(product.tax_rate_pct),
+        "is_store_specific_override": is_store_override,
+    }
+

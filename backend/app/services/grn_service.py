@@ -423,6 +423,33 @@ def get_goods_receipt_note(db: Session, organization_id: uuid.UUID, grn_id: uuid
     return _build_grn_response(db, grn)
 
 
+def update_goods_receipt_note(
+    db: Session,
+    organization_id: uuid.UUID,
+    grn_id: uuid.UUID,
+    supplier_invoice_number: Optional[str] = None,
+    received_date=None,
+    notes: Optional[str] = None,
+) -> GRNResponse:
+    """Update GRN supplier invoice metadata and notes."""
+    grn = db.execute(
+        select(GoodsReceiptNote).where(
+            GoodsReceiptNote.organization_id == organization_id,
+            GoodsReceiptNote.id == grn_id,
+        )
+    ).scalar_one_or_none()
+    if not grn:
+        raise ValueError(f"Goods Receipt Note {grn_id} not found in this organization")
+    if supplier_invoice_number is not None:
+        grn.supplier_invoice_number = supplier_invoice_number.strip() or None
+    if received_date is not None:
+        grn.received_date = received_date
+    if notes is not None:
+        grn.notes = notes.strip() or None
+    db.commit()
+    return get_goods_receipt_note(db, organization_id, grn_id)
+
+
 def list_goods_receipt_notes(
     db: Session,
     organization_id: uuid.UUID,

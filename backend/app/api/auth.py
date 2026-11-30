@@ -160,10 +160,10 @@ def logout(
 @router.post("/change-password")
 def change_password(
     payload: ChangePasswordRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("STORE_MANAGER", "RETAILER_ADMIN", "SUPER_ADMIN")),
     db: Session = Depends(get_db),
 ):
-    """Change authenticated user's own password."""
+    """Only Store Manager, Retailer Admin, or Root Admin can update passwords."""
     try:
         auth_service.change_password(
             db=db,

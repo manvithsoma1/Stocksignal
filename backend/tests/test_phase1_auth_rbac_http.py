@@ -305,3 +305,144 @@ def test_password_change_and_reset_workflow(http_env):
     )
     assert conf.status_code == 200
     assert _login(c, "admin@alpha.com", "ResetSecret@789")["access_token"] is not None
+
+
+def test_cashier_can_manage_products_and_search_price_but_cannot_change_password(http_env):
+    c = http_env["client"]
+    org_a = http_env["org_a"].id
+    store_a1 = http_env["store_a1"].id
+    token = _login(c, "cashier1@alpha.com")["access_token"]
+    hdrs = {"Authorization": f"Bearer {token}"}
+
+    # Cashier CANNOT change password (403)
+    chg = c.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": "Secret@123", "new_password": "HackerPassword@1"},
+        headers=hdrs,
+    )
+    assert chg.status_code == 403
+
+    # Cashier CAN create & search product and resolve store price for POS manual search
+    prod_res = c.post(
+        "/api/v1/products",
+        json={
+            "organization_id": str(org_a),
+            "sku": "CASH-SKU-01",
+            "name": "Fresh Banana Bunch",
+            "category": "Produce",
+            "base_purchase_price": 30,
+            "base_selling_price": 45,
+            "tax_rate_pct": 0,
+        },
+        headers=hdrs,
+    )
+    assert prod_res.status_code == 201, prod_res.text
+    prod_id = prod_res.json()["id"]
+
+    search_res = c.get(f"/api/v1/products?organization_id={org_a}&search=Banana", headers=hdrs)
+    assert search_res.status_code == 200
+    assert search_res.json()["total"] >= 1
+
+    price_res = c.get(
+        f"/api/v1/products/{prod_id}/price?organization_id={org_a}&store_id={store_a1}",
+        headers=hdrs,
+    )
+    assert price_res.status_code == 200
+    assert price_res.json()["resolved_price"] == 45.0
+
+
+def test_root_admin_platform_owner_vs_retailer_admin_isolation(http_env):
+    c = http_env["client"]
+    root_tok = _login(c, "root@stocksignal.io")["access_token"]
+    ret_tok = _login(c, "admin@alpha.com")["access_token"]
+
+    # Retailer Admin cannot access /api/v1/platform/* (403)
+    assert c.get("/api/v1/platform/overview", headers={"Authorization": f"Bearer {ret_tok}"}).status_code == 403
+    assert c.get("/api/v1/platform/organizations", headers={"Authorization": f"Bearer {ret_tok}"}).status_code == 403
+
+    # Root Admin can view overview, onboard new client chain, and manage client subscriptions
+    ov = c.get("/api/v1/platform/overview", headers={"Authorization": f"Bearer {root_tok}"})
+    assert ov.status_code == 200
+    assert ov.json()["total_organizations"] >= 2
+
+    onboard = c.post(
+        "/api/v1/platform/organizations",
+        json={
+            "name": "FreshMart Supermarkets",
+            "code": "FRESHMART",
+            "plan_name": "ENTERPRISE",
+            "max_stores": 20,
+            "max_users": 100,
+            "admin_email": "owner@freshmart.com",
+            "admin_full_name": "FreshMart Owner",
+            "admin_password": "Password@123",
+        },
+        headers={"Authorization": f"Bearer {root_tok}"},
+    )
+    assert onboard.status_code == 201, onboard.text
+    new_org_id = onboard.json()["id"]
+
+    sub_up = c.patch(
+        f"/api/v1/platform/subscriptions/{new_org_id}",
+        json={"status": "ACTIVE", "max_stores": 25},
+        headers={"Authorization": f"Bearer {root_tok}"},
+    )
+    assert sub_up.status_code == 200
+    assert sub_up.json()["max_stores"] == 25
+
+
+def test_store_manager_suppliers_and_grn_invoice_update(http_env):
+    c = http_env["client"]
+    org_a = http_env["org_a"].id
+    store_a1 = http_env["store_a1"].id
+    mgr_tok = _login(c, "mgr1@alpha.com")["access_token"]
+    hdrs = {"Authorization": f"Bearer {mgr_tok}"}
+
+    # Store Manager can add supplier
+    sup = c.post(
+        "/api/v1/procurement/suppliers",
+        json={"organization_id": str(org_a), "supplier_code": "SUP-MGR-01", "name": "Metro Cash & Carry"},
+        headers=hdrs,
+    )
+    assert sup.status_code == 201, sup.text
+    sup_id = sup.json()["id"]
+
+    # Create product + GRN, then update GRN invoice number
+    prod = c.post(
+        "/api/v1/products",
+        json={
+            "organization_id": str(org_a),
+            "sku": "MGR-SKU-01",
+            "name": "Basmati Rice 5kg",
+            "category": "Staples",
+            "base_purchase_price": 300,
+            "base_selling_price": 400,
+            "tax_rate_pct": 0,
+        },
+        headers=hdrs,
+    )
+    assert prod.status_code == 201
+    prod_id = prod.json()["id"]
+
+    grn = c.post(
+        "/api/v1/grn/",
+        json={
+            "organization_id": str(org_a),
+            "store_id": str(store_a1),
+            "supplier_id": sup_id,
+            "supplier_invoice_number": "INV-OLD-01",
+            "lines": [{"product_id": prod_id, "received_quantity": 10, "unit_cost": 300}],
+        },
+        headers=hdrs,
+    )
+    assert grn.status_code == 201, grn.text
+    grn_id = grn.json()["id"]
+
+    upd = c.patch(
+        f"/api/v1/grn/{grn_id}?organization_id={org_a}",
+        json={"supplier_invoice_number": "INV-UPDATED-99", "notes": "Verified with physical bill"},
+        headers=hdrs,
+    )
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["supplier_invoice_number"] == "INV-UPDATED-99"
+
