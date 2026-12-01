@@ -18,9 +18,11 @@ import {
   Banknote,
   Printer,
   History,
-  FileCheck
+  FileCheck,
+  Camera
 } from 'lucide-react';
 import BarcodeScanner from './BarcodeScanner';
+import MobileBarcodeScanner from './MobileBarcodeScanner';
 
 /**
  * POS Workspace & Complete Checkout Engine (Phase Five).
@@ -47,6 +49,7 @@ export default function POSWorkspace({
 
   // Manual Product Search Modal State
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isCameraScannerOpen, setIsCameraScannerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -371,7 +374,16 @@ export default function POSWorkspace({
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '10px' }}>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setIsCameraScannerOpen(true)}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+            >
+              <Camera size={16} />
+              <span>Scan Barcode</span>
+            </button>
             <button
               type="button"
               className="btn btn-secondary"
@@ -443,7 +455,7 @@ export default function POSWorkspace({
               storeId={selectedStore?.id}
               onScanSuccess={handleScanSuccess}
               onScanError={handleScanError}
-              disabled={isSearchOpen || isCheckoutOpen || Boolean(completedInvoice)}
+              disabled={isSearchOpen || isCameraScannerOpen || isCheckoutOpen || Boolean(completedInvoice)}
               placeholder="Ready to scan: Scan product barcode with USB scanner or type..."
             />
           </div>
@@ -1124,6 +1136,17 @@ export default function POSWorkspace({
           </div>
         )}
       </div>
+
+      {/* Mobile Camera Barcode Scanner Modal */}
+      <MobileBarcodeScanner
+        isOpen={isCameraScannerOpen}
+        onClose={() => setIsCameraScannerOpen(false)}
+        apiBase={apiBase}
+        organizationId={organizationId}
+        storeId={selectedStore?.id}
+        onScanSuccess={handleScanSuccess}
+        onScanError={handleScanError}
+      />
     </div>
   );
 }

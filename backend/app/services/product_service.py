@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import List, Optional, Tuple
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.models.core import Product, ProductBarcode, StoreProduct
@@ -345,6 +345,7 @@ def resolve_product_by_barcode(
     is_available = True
     target_store_id = store_id or uuid.UUID("00000000-0000-0000-0000-000000000000")
 
+    available_stock: Optional[Decimal] = None
     if store_id is not None:
         sp = db.execute(
             select(StoreProduct).where(
@@ -367,6 +368,13 @@ def resolve_product_by_barcode(
         else:
             resolved_selling_price = product.base_selling_price
             is_store_override = False
+
+        try:
+            from app.services.ledger import get_stock_balance
+            stock_bal = get_stock_balance(db, org_id, store_id, product.id)
+            available_stock = stock_bal.sellable
+        except OperationalError:
+            available_stock = None
     else:
         resolved_selling_price = product.base_selling_price
 
@@ -388,6 +396,7 @@ def resolve_product_by_barcode(
         base_selling_price=product.base_selling_price,
         base_purchase_price=product.base_purchase_price,
         tax_rate_pct=product.tax_rate_pct,
+        available_stock=available_stock,
     )
 
 

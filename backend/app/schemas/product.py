@@ -127,3 +127,4 @@ class ResolvedProductPriceResponse(BaseModel):
     base_selling_price: Decimal
     base_purchase_price: Decimal
     tax_rate_pct: Decimal
+    available_stock: Optional[Decimal] = None
