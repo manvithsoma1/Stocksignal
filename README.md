@@ -4,6 +4,7 @@ AI-Assisted Retail Inventory Integrity & Decision-Support Platform
 StockSignal is a multi-tenant retail inventory management and decision-support application designed for supermarkets and multi-branch retail businesses. It connects product and barcode management, procurement, goods receiving, POS billing, returns, physical stock audits, inventory reconciliation, perishable-batch monitoring, and demand forecasting in one platform.
 
 Live application: https://stocksignal-steel.vercel.app
+
 Table of Contents
 - Overview
 - Problem Statement
