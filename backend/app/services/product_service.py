@@ -17,7 +17,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from app.models.core import Product, ProductBarcode, StoreProduct
+from app.models.core import Product, ProductBarcode, Store, StoreProduct
 from app.schemas.product import (
     BarcodeCreate,
     BarcodeResponse,
@@ -111,6 +111,33 @@ def create_product(db: Session, payload: ProductCreate) -> Product:
         )
         db.add(barcode_rec)
         db.flush()
+
+    # 5. Map product to requested store(s) so it is immediately scannable at POS
+    target_store_ids: list[uuid.UUID] = []
+    if getattr(payload, "store_id", None) is not None:
+        st = db.execute(
+            select(Store).where(Store.organization_id == payload.organization_id, Store.id == payload.store_id)
+        ).scalar_one_or_none()
+        if not st:
+            raise ValueError("Selected store does not belong to this organization.")
+        target_store_ids.append(st.id)
+    elif getattr(payload, "map_to_all_stores", False):
+        target_store_ids = list(
+            db.execute(
+                select(Store.id).where(Store.organization_id == payload.organization_id, Store.status == "ACTIVE")
+            ).scalars().all()
+        )
+
+    for sid in target_store_ids:
+        db.add(
+            StoreProduct(
+                id=uuid.uuid4(),
+                organization_id=payload.organization_id,
+                store_id=sid,
+                product_id=product.id,
+                is_active=True,
+            )
+        )
 
     db.commit()
     db.refresh(product)

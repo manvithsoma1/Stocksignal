@@ -71,6 +71,8 @@ class ProductCreate(ProductBase):
     organization_id: uuid.UUID
     initial_barcode: Optional[str] = Field(None, description="Optional primary barcode to attach upon creation")
     barcode_type: Optional[str] = Field("EAN13", description="Type of initial barcode")
+    store_id: Optional[uuid.UUID] = Field(None, description="Optional specific store to map this product to")
+    map_to_all_stores: bool = Field(False, description="Map this product to all active stores in the organization")
 
 
 class ProductUpdate(BaseModel):

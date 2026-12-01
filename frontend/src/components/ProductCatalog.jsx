@@ -29,6 +29,7 @@ export default function ProductCatalog({ apiBase, organizationId, selectedStore 
   // Modals
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [selectedProductForBarcodes, setSelectedProductForBarcodes] = useState(null);
+  const [orgStores, setOrgStores] = useState([]);
 
   // Quick Barcode Lookup / Price Resolver
   const [testBarcode, setTestBarcode] = useState('');
@@ -46,7 +47,8 @@ export default function ProductCatalog({ apiBase, organizationId, selectedStore 
     base_selling_price: '0.000',
     tax_rate_pct: '18.00',
     initial_barcode: '',
-    barcode_type: 'EAN13'
+    barcode_type: 'EAN13',
+    target_store_id: selectedStore?.id || 'ALL'
   });
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
@@ -161,6 +163,16 @@ export default function ProductCatalog({ apiBase, organizationId, selectedStore 
     }
   };
 
+  useEffect(() => {
+    if (!organizationId) return;
+    fetch(`${apiBase}/auth/stores?organization_id=${organizationId}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.items) setOrgStores(d.items);
+      })
+      .catch(() => {});
+  }, [apiBase, organizationId]);
+
   const handleCreateProduct = async (e) => {
     e.preventDefault();
     setFormError(null);
@@ -192,7 +204,9 @@ export default function ProductCatalog({ apiBase, organizationId, selectedStore 
         base_selling_price: Number(formData.base_selling_price).toFixed(3),
         tax_rate_pct: Number(formData.tax_rate_pct).toFixed(2),
         initial_barcode: formData.initial_barcode.trim() || null,
-        barcode_type: formData.barcode_type || 'EAN13'
+        barcode_type: formData.barcode_type || 'EAN13',
+        store_id: formData.target_store_id && formData.target_store_id !== 'ALL' ? formData.target_store_id : null,
+        map_to_all_stores: !formData.target_store_id || formData.target_store_id === 'ALL'
       };
 
       const res = await fetch(`${apiBase}/products`, {
@@ -212,7 +226,8 @@ export default function ProductCatalog({ apiBase, organizationId, selectedStore 
           base_selling_price: '0.000',
           tax_rate_pct: '18.00',
           initial_barcode: '',
-          barcode_type: 'EAN13'
+          barcode_type: 'EAN13',
+          target_store_id: selectedStore?.id || 'ALL'
         });
         fetchProducts();
       } else {
@@ -771,6 +786,24 @@ export default function ProductCatalog({ apiBase, organizationId, selectedStore 
                     style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}
                   />
                 </div>
+              </div>
+
+              <div style={{ marginBottom: '14px' }}>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 500, marginBottom: '4px' }}>
+                  Assign to Store (for POS Scanning) *
+                </label>
+                <select
+                  value={formData.target_store_id}
+                  onChange={(e) => setFormData({ ...formData, target_store_id: e.target.value })}
+                  style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-main)' }}
+                >
+                  <option value="ALL">All Active Stores in Organization</option>
+                  {orgStores.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name} ({st.store_code})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div style={{ borderTop: '1px solid var(--border)', paddingTop: '14px', marginBottom: '18px' }}>
